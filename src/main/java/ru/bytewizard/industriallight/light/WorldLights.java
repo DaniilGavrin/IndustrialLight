@@ -19,6 +19,9 @@ import java.util.concurrent.ConcurrentLinkedQueue;
 public final class WorldLights {
     public static final int RADIUS=16;
     private static final int BUDGET=1024, SIZE=2*RADIUS+1, CELLS=SIZE*SIZE*RADIUS;
+    private static final int GI_BOUNCES=Math.max(0,Math.min(2,Integer.getInteger("industriallight.bounces",1)));
+    private static final int GI_RANGE=6, GRID_CELLS=SIZE*SIZE*(RADIUS+1);
+    private static final int MAX_ACTIVE_GRIDS=4;
     private static final Map<ServerLevel,WorldLights> WORLDS=Collections.synchronizedMap(new IdentityHashMap<>());
     private final LightField field=new LightField();
     private final Map<BlockPos,Source> sources=new LinkedHashMap<>();
@@ -28,10 +31,14 @@ public final class WorldLights {
     private final ConcurrentLinkedQueue<BlockPos> changes=new ConcurrentLinkedQueue<>();
     private final ConcurrentLinkedQueue<ChunkPos> chunks=new ConcurrentLinkedQueue<>();
     private boolean bound;
+    private int activeGrids;
+    private long solvedCells;
     private final ru.bytewizard.industriallight.network.SectionSync sync=new ru.bytewizard.industriallight.network.SectionSync();
     private static final class Source {
         final BlockPos pos;
-        int power,cursor;
+        int power,cursor,phase,bounce;
+        BounceGrid grid;
+        int[] incoming,next;
         boolean queued,invalid=true;
         Map<Long,int[]> complete=Map.of(),building=new HashMap<>();
         Source(BlockPos p,int v){pos=p.immutable();power=v;}
@@ -66,7 +73,7 @@ public final class WorldLights {
     public static int sample(ServerLevel level,BlockPos pos){WorldLights w=existing(level);return w==null?0:w.field.sample(pos);}
     public static String stats(ServerLevel level){
         WorldLights w=existing(level);
-        return w==null?"sources=0, pending=0, sections=0":"sources="+w.sources.size()+", pending="+w.queue.size()+", sections="+w.field.sections();
+        return w==null?"sources=0, pending=0, sections=0":"sources="+w.sources.size()+", pending="+w.queue.size()+", sections="+w.field.sections()+", GI bounces="+GI_BOUNCES+", active grids="+w.activeGrids+", processed cells="+w.solvedCells;
     }
     private void bind(ServerLevel level){
         if(bound)return;
@@ -78,7 +85,10 @@ public final class WorldLights {
     private void enqueue(Source s){if(!s.queued){s.queued=true;queue.addLast(s);}}
     private void withdraw(Source s){
         dirtySections.addAll(s.complete.keySet());s.complete=Map.of();
-        s.building=new HashMap<>();s.cursor=0;
+        s.building=new HashMap<>();s.cursor=0;s.phase=0;s.bounce=0;releaseGrid(s);
+    }
+    private void releaseGrid(Source s){
+        if(s.grid!=null){activeGrids--;s.grid=null;s.incoming=null;s.next=null;}
     }
     private void update(ServerLevel level){
         bind(level);
@@ -105,13 +115,47 @@ public final class WorldLights {
         while(remaining>0&&!queue.isEmpty()){
             Source s=queue.removeFirst();s.queued=false;
             if(s.power==0)continue;
+            if(s.phase==1&&s.grid==null){
+                if(activeGrids>=MAX_ACTIVE_GRIDS){enqueue(s);remaining--;continue;}
+                s.grid=new BounceGrid(SIZE,RADIUS+1,SIZE);activeGrids++;
+            }
             int batch=Math.min(128,remaining);
-            for(int i=0;i<batch&&s.cursor<CELLS;i++,remaining--)solve(level,s,s.cursor++);
-            if(s.cursor<CELLS)enqueue(s);
-            else {s.complete=Map.copyOf(s.building);s.building=new HashMap<>();dirtySections.addAll(s.complete.keySet());}
+            for(int i=0;i<batch&&s.phase<4;i++,remaining--){step(level,s);solvedCells++;if(s.phase==1&&s.grid==null)break;}
+            if(s.phase<4)enqueue(s);
+            else {s.complete=Map.copyOf(s.building);s.building=new HashMap<>();releaseGrid(s);dirtySections.addAll(s.complete.keySet());}
         }
         publish();
         sync.tick(level,merged);
+    }
+    private void step(ServerLevel level,Source s){
+        if(s.phase==0){
+            solve(level,s,s.cursor++);
+            if(s.cursor==CELLS){s.cursor=0;s.phase=GI_BOUNCES==0||s.building.isEmpty()?4:1;}
+            return;
+        }
+        int n=s.cursor++,dx=n%SIZE-RADIUS,dz=n/SIZE%SIZE-RADIUS,dy=n/(SIZE*SIZE);
+        BlockPos target=s.pos.offset(dx,-dy,dz);
+        if(s.phase==1){
+            if(!level.isOutsideBuildHeight(target)&&level.hasChunkAt(target)){
+                var state=level.getBlockState(target);
+                s.grid.material[n]=ru.bytewizard.industriallight.material.MaterialEncoding.encode(level,target,state);
+                int[] section=s.building.get(LightField.section(target));
+                if(section!=null)s.grid.direct[n]=section[LightField.index(target)];
+            }
+            if(s.cursor==GRID_CELLS){s.phase=2;s.cursor=0;s.incoming=s.grid.direct;s.next=new int[GRID_CELLS];}
+        }else if(s.phase==2){
+            // Same bounded source volume as direct illumination. No lighting through unknown chunks.
+            if(dx*dx+dz*dz+dy*dy<=RADIUS*RADIUS)s.next[n]=s.grid.gather(n,s.incoming,GI_RANGE);
+            if(s.cursor==GRID_CELLS){s.phase=3;s.cursor=0;}
+        }else if(s.phase==3){
+            int v=s.next[n];
+            if(v!=0){int[] section=s.building.computeIfAbsent(LightField.section(target),k->new int[4096]);int i=LightField.index(target);section[i]=LightMath.add(section[i],v);}
+            if(s.cursor==GRID_CELLS){
+                s.cursor=0;
+                if(++s.bounce>=GI_BOUNCES)s.phase=4;
+                else{s.incoming=s.next;s.next=new int[GRID_CELLS];s.phase=2;}
+            }
+        }
     }
     private void solve(ServerLevel level,Source s,int n){
         int dx=n%SIZE-RADIUS,dz=(n/SIZE)%SIZE-RADIUS,dy=n/(SIZE*SIZE)+1;
@@ -137,7 +181,7 @@ public final class WorldLights {
             for(Source s:sources.values()){
                 int[] data=s.complete.get(section);if(data==null)continue;
                 if(out==null)out=data.clone();
-                else for(int i=0;i<4096;i++)out[i]=LightMath.merge(out[i],data[i]);
+                else for(int i=0;i<4096;i++)out[i]=LightMath.add(out[i],data[i]);
             }
             if(out==null)merged.remove(section);else merged.put(section,out);
         }

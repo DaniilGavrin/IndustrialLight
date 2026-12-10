@@ -22,6 +22,17 @@ public final class LightMath {
         int r=(int)Math.round(((rgb>>>16)&255)*v),g=(int)Math.round(((rgb>>>8)&255)*v),b=(int)Math.round((rgb&255)*v);
         return (level<<24)|(r<<16)|(g<<8)|b;
     }
+    /** Linear RGB quantized consistently with the gameplay scalar. */
+    public static int packRgb(double r,double g,double b){
+        int a=byteValue(r),c=byteValue(g),d=byteValue(b);
+        int level=(int)Math.round(15*Math.max(a,Math.max(c,d))/255.0);
+        return level==0?0:(level<<24)|(a<<16)|(c<<8)|d;
+    }
+    private static int byteValue(double v){return (int)Math.round(255*Math.max(0,Math.min(1,v)));}
+    public static int add(int a,int b){
+        if(a==0)return b;if(b==0)return a;
+        return packRgb((((a>>>16)&255)+((b>>>16)&255))/255.0,(((a>>>8)&255)+((b>>>8)&255))/255.0,((a&255)+(b&255))/255.0);
+    }
     public static int level(int packed){return packed>>>24;}
     /** First-stage overlap policy: max per channel, max gameplay level. No unbounded additive light. */
     public static int merge(int a,int b){

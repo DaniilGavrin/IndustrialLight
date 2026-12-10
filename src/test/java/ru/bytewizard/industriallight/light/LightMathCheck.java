@@ -10,6 +10,19 @@ public final class LightMathCheck {
         check(LightMath.intensity(0,4,0,15,16)>LightMath.intensity(10,4,0,15,16),"beam falloff");
         check(LightMath.level(LightMath.pack(LightMath.intensity(0,1,0,8,16),0xffffff))==8,"power");
         check(LightMath.merge(0x0fff0000,0x0a00ff00)==0x0fffff00,"overlap");
-        System.out.println("LightMath checks passed");
+        check(LightMath.level(LightMath.add(0x08ffffff,0x08ffffff))==15,"saturated sum");
+        BounceGrid grid=new BounceGrid(5,3,3);
+        java.util.Arrays.fill(grid.material,0);
+        int hit=grid.index(4,1,1),adj=grid.index(3,1,1),receiver=grid.index(2,1,1);
+        grid.material[hit]=0x01ff0000;
+        grid.direct[adj]=LightMath.pack(1,0xffffff);
+        int reflected=grid.gather(receiver,grid.direct,6);
+        check(LightMath.level(reflected)>0 && (reflected&0xffff)==0,"red diffuse bounce");
+        check(grid.gather(grid.index(1,1,1),grid.direct,6)<reflected,"bounce falloff");
+        grid.material[adj]=0x02000000;
+        check(grid.gather(receiver,grid.direct,6)==0,"unknown blocks bounce");
+        grid.material[receiver]=0x01808080;
+        check(grid.gather(receiver,grid.direct,6)==0,"solid cannot receive light");
+        System.out.println("LightMath and BounceGrid checks passed");
     }
 }
