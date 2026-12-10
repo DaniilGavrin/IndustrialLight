@@ -24,7 +24,8 @@ public final class WorldLights {
         int dx=n%SIZE-RADIUS,dz=n/SIZE%SIZE-RADIUS,dy=n/(SIZE*SIZE)+1;
         return LightMath.pack(LightMath.intensity(dx,dy-.49,dz,15,RADIUS,170),0xffffff)!=0;
     }).toArray();
-    private static final int GI_BOUNCES=Math.max(0,Math.min(2,Integer.getInteger("industriallight.bounces",1)));
+    private int giBounces=1,shadowSamples=1;
+    private long settingsRevision=Long.MIN_VALUE;
     private static final int GI_RANGE=6, GRID_CELLS=SIZE*SIZE*(RADIUS+1);
     private static final int MAX_ACTIVE_GRIDS=4;
     private static final Map<ServerLevel,WorldLights> WORLDS=Collections.synchronizedMap(new IdentityHashMap<>());
@@ -46,22 +47,23 @@ public final class WorldLights {
     private static final class Source {
         final BlockPos pos;
         int cursor,phase,bounce,linearColor;
-        LampSpec spec;
+        LampSpec spec,local;
         BounceGrid grid;
         int[] incoming,next;
         final Set<Long> writable=new HashSet<>();
         boolean queued,invalid=true;
         Map<Long,int[]> complete=Map.of(),direct=Map.of(),building=new HashMap<>();
-        Source(BlockPos p,LampSpec spec){pos=p.immutable();this.spec=spec;linearColor=spec.linearColor();}
+        Source(BlockPos p,LampSpec local,LampSpec spec){pos=p.immutable();this.local=local;this.spec=spec;linearColor=spec.linearColor();}
     }
     private WorldLights(){}
     private static WorldLights of(ServerLevel level){synchronized(WORLDS){return WORLDS.computeIfAbsent(level,k->new WorldLights());}}
     private static WorldLights existing(ServerLevel level){return WORLDS.get(level);}
     public static void observe(ServerLevel level,BlockPos pos,LampSpec spec){
         WorldLights w=of(level);
+        LampSpec effective=GlobalLights.get(level).apply(spec);
         Source s=w.sources.get(pos);
-        if(s==null){s=new Source(pos,spec);w.sources.put(s.pos,s);w.index(s,true);w.enqueue(s);}
-        else if(!s.spec.equals(spec)){s.spec=spec;s.linearColor=spec.linearColor();s.invalid=true;w.enqueue(s);}
+        if(s==null){s=new Source(pos,spec,effective);w.sources.put(s.pos,s);w.index(s,true);w.enqueue(s);}
+        else{s.local=spec;if(!s.spec.equals(effective)){s.spec=effective;s.linearColor=effective.linearColor();s.invalid=true;w.enqueue(s);}}
     }
     public static void remove(ServerLevel level,BlockPos pos){
         WorldLights w=existing(level);if(w==null)return;
@@ -90,7 +92,27 @@ public final class WorldLights {
     public static void forgetPlayer(java.util.UUID player){synchronized(WORLDS){for(WorldLights w:WORLDS.values())w.sync.forget(player);}}
     public static String stats(ServerLevel level){
         WorldLights w=existing(level);
-        return w==null?"sources=0, pending=0, sections=0":"sources="+w.sources.size()+", pending="+w.queue.size()+", sections="+w.field.sections()+", GI bounces="+GI_BOUNCES+", active grids="+w.activeGrids+", processed cells="+w.solvedCells+", solver ms="+String.format(java.util.Locale.ROOT,"%.3f",w.solverMs)+", "+w.sync.stats();
+        return w==null?"sources=0, pending=0, sections=0":"sources="+w.sources.size()+", pending="+w.queue.size()+", sections="+w.field.sections()+", GI bounces="+w.giBounces+", shadow samples="+w.shadowSamples+", active grids="+w.activeGrids+", processed cells="+w.solvedCells+", solver ms="+String.format(java.util.Locale.ROOT,"%.3f",w.solverMs)+", "+w.sync.stats();
+    }
+    /** Read-only scan of published fields, bounded to 27 nearest sections. */
+    public static String giReport(ServerLevel level,BlockPos near){
+        WorldLights w=existing(level);
+        if(w==null)return "GI: no light field";
+        int count=0,best=0;BlockPos bestPos=null;int bestDirect=0,bestCombined=0;
+        for(var e:w.merged.entrySet()){
+            long key=e.getKey();int sx=net.minecraft.core.SectionPos.x(key),sy=net.minecraft.core.SectionPos.y(key),sz=net.minecraft.core.SectionPos.z(key);
+            if(Math.abs(sx-(near.getX()>>4))>1||Math.abs(sy-(near.getY()>>4))>1||Math.abs(sz-(near.getZ()>>4))>1)continue;
+            int[] d=w.directMerged.get(key),a=e.getValue();
+            for(int i=0;i<4096;i++){
+                int delta=LightMath.level(a[i])-LightMath.level(d==null?0:d[i]);
+                if(delta>0){
+                    count++;
+                    if(delta>best){best=delta;bestPos=new BlockPos(sx*16+(i&15),sy*16+(i>>8),sz*16+((i>>4)&15));bestDirect=d==null?0:d[i];bestCombined=a[i];}
+                }
+            }
+        }
+        return "GI: pending="+w.queue.size()+", cells with increased level="+count+", max delta="+best+
+            (bestPos==null?"":", sample="+bestPos.getX()+" "+bestPos.getY()+" "+bestPos.getZ()+", direct="+LightMath.level(bestDirect)+", combined="+LightMath.level(bestCombined));
     }
     private void bind(ServerLevel level){
         if(bound)return;
@@ -118,6 +140,11 @@ public final class WorldLights {
     }
     private void update(ServerLevel level){
         bind(level);
+        var settings=GlobalLights.get(level);
+        if(settingsRevision!=settings.revision()){
+            settingsRevision=settings.revision();giBounces=settings.bounces();shadowSamples=settings.shadowSamples();
+            for(Source s:sources.values()){s.spec=settings.apply(s.local);s.linearColor=s.spec.linearColor();s.invalid=true;enqueue(s);}
+        }
         // Coalesce all mutations before any raycasting. No world access from a lighting worker.
         for(BlockPos p;(p=changes.poll())!=null;)invalidatedSections.add(LightField.section(p));
         for(long key:invalidatedSections){Set<Source> affected=sourceIndex.get(key);if(affected!=null)for(Source s:affected){s.invalid=true;enqueue(s);}}
@@ -132,7 +159,7 @@ public final class WorldLights {
             BlockState state=level.getBlockState(s.pos);
             if(!state.is(IndustrialLight.PROBE.get())){index(s,false);withdraw(s);queue.remove(s);it.remove();continue;}
             int power=state.getValue(ProbeLamp.POWER);
-            if(s.spec.power()!=power){s.spec=new LampSpec(power,s.spec.color(),s.spec.range(),s.spec.beam());s.invalid=true;enqueue(s);}
+            if(s.local.power()!=power){s.local=new LampSpec(power,s.local.color(),s.local.range(),s.local.beam());s.spec=settings.apply(s.local);s.invalid=true;enqueue(s);}
             if(s.invalid){withdraw(s);s.invalid=false;}
         }
         int remaining=BUDGET;
@@ -157,7 +184,7 @@ public final class WorldLights {
         if(s.phase==0){
             solve(level,s,DIRECT_CELLS[s.cursor++]);
             if(s.cursor==DIRECT_CELLS.length){
-                s.cursor=0;s.phase=GI_BOUNCES==0||s.building.isEmpty()?4:1;
+                s.cursor=0;s.phase=giBounces==0||s.building.isEmpty()?4:1;
                 s.direct=Map.copyOf(s.building);
                 if(s.phase==1){
                     // Publish direct light before GI. Future writes clone shared section arrays.
@@ -189,7 +216,7 @@ public final class WorldLights {
             }
             if(s.cursor==GRID_CELLS){
                 s.cursor=0;
-                if(++s.bounce>=GI_BOUNCES)s.phase=4;
+                if(++s.bounce>=giBounces)s.phase=4;
                 else{s.incoming=s.next;s.next=new int[GRID_CELLS];s.phase=2;}
             }
         }
@@ -201,7 +228,19 @@ public final class WorldLights {
         BlockPos target=s.pos.offset(dx,-dy,dz);
         if(level.isOutsideBuildHeight(target)||!loaded(level,s.pos,target))return;
         Vec3 start=Vec3.atBottomCenterOf(s.pos).add(0,-.01,0),end=Vec3.atCenterOf(target);
-        packed=RayTransmission.trace(level,start,end,packed);if(packed==0)return;
+        if(shadowSamples==1)packed=RayTransmission.trace(level,start,end,packed);
+        else{
+            // Five deterministic emitter samples on the underside of the actual block.
+            int r=0,g=0,b=0;
+            for(int i=0;i<5;i++){
+                double ox=i==0?0:i==1||i==2?-.31:.31;
+                double oz=i==0?0:i==1||i==3?-.31:.31;
+                int v=RayTransmission.trace(level,start.add(ox,0,oz),end,packed);
+                r+=(v>>>16)&255;g+=(v>>>8)&255;b+=v&255;
+            }
+            packed=LightMath.packRgb(r/1275.0,g/1275.0,b/1275.0);
+        }
+        if(packed==0)return;
         s.building.computeIfAbsent(LightField.section(target),k->new int[4096])[LightField.index(target)]=packed;
     }
     private static boolean loaded(ServerLevel level,BlockPos a,BlockPos b){

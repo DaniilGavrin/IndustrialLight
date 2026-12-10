@@ -1,5 +1,6 @@
 package ru.bytewizard.industriallight;
 import com.mojang.brigadier.arguments.IntegerArgumentType;
+import com.mojang.brigadier.builder.LiteralArgumentBuilder;
 import com.mojang.brigadier.arguments.StringArgumentType;
 import com.mojang.brigadier.context.CommandContext;
 import com.mojang.brigadier.exceptions.CommandSyntaxException;
@@ -26,8 +27,38 @@ final class LightCommands {
         c.getSource().sendSuccess(()->Component.literal(String.format(java.util.Locale.ROOT,"Industrial lamp: power=%d, color=#%06X, range=%d, beam=%d deg",s.power(),s.color(),s.range(),s.beam())),false);
         return 1;
     }
+    private static int globalInfo(CommandContext<CommandSourceStack> c){
+        c.getSource().sendSuccess(()->Component.literal(GlobalLights.get(c.getSource().getLevel()).status()),false);return 1;
+    }
+    private static int setGlobal(CommandContext<CommandSourceStack> c,String key,int v){
+        GlobalLights.get(c.getSource().getLevel()).set(key,v);return globalInfo(c);
+    }
+    private static LiteralArgumentBuilder<CommandSourceStack> setting(String key,int min,int max,boolean local){
+        var cmd=Commands.literal(key).then(Commands.argument("value",IntegerArgumentType.integer(min,max))
+            .executes(c->setGlobal(c,key,IntegerArgumentType.getInteger(c,"value"))));
+        if(local)cmd.then(Commands.literal("local").executes(c->setGlobal(c,key,-1)));
+        return cmd;
+    }
+    private static LiteralArgumentBuilder<CommandSourceStack> global(){
+        return Commands.literal("global").executes(LightCommands::globalInfo)
+            .then(Commands.literal("reset").executes(c->{GlobalLights.get(c.getSource().getLevel()).reset();return globalInfo(c);}))
+            .then(setting("power",0,15,true)).then(setting("range",4,16,true)).then(setting("beam",30,170,true))
+            .then(setting("bounces",0,4,false))
+            .then(Commands.literal("shadows")
+                .then(Commands.literal("hard").executes(c->setGlobal(c,"shadows",1)))
+                .then(Commands.literal("soft").executes(c->setGlobal(c,"shadows",5))))
+            .then(Commands.literal("color")
+                .then(Commands.literal("local").executes(c->setGlobal(c,"color",-1)))
+                .then(Commands.argument("value",StringArgumentType.string()).executes(c->{
+                    String hex=StringArgumentType.getString(c,"value").replaceFirst("^#","");
+                    if(!hex.matches("[0-9a-fA-F]{6}"))throw BAD_COLOR.create();
+                    return setGlobal(c,"color",Integer.parseInt(hex,16));
+                })));
+    }
     static void register(RegisterCommandsEvent event){
         event.getDispatcher().register(Commands.literal("industriallight").requires(s->s.hasPermission(2))
+            .then(global())
+            .then(Commands.literal("gi").executes(c->{var source=c.getSource();source.sendSuccess(()->Component.literal(WorldLights.giReport(source.getLevel(),BlockPos.containing(source.getPosition()))),false);return 1;}))
             .then(Commands.literal("status").executes(c->{
                 c.getSource().sendSuccess(()->Component.literal(WorldLights.stats(c.getSource().getLevel())),false);return 1;
             }))
