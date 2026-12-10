@@ -41,6 +41,7 @@ final class GpuSelfTest {
             vec3 origin=vec3(0.5,float(pixel)+0.5,0.5);
             vec3 dir=vec3(1,0,0);
             if(pixel==1){origin.x=3.5;dir.x=-1.0;}
+            if(pixel==3){origin=vec3(.5,2.5,1.5);dir=vec3(0,1,0);}
             result=vec4(traceRay(origin,dir),1.0);
         }
         """;
@@ -58,14 +59,15 @@ final class GpuSelfTest {
     private static final int[] FIELD={0x0f4080bf,0x0b102030,0x08010203,0x04ff8040,0x01223344,0x0700ff80,0x0cfe3020,0x00000000};
     private static int[] traceData(){
         int[] data=new int[64];
-        put(data,1,0,0,0x03ff0000);put(data,2,0,0,0x04ffffff);put(data,3,0,0,0x01ffffff);
-        put(data,3,1,0,0x04ffffff);put(data,2,1,0,0x0100ff00);
-        put(data,1,2,0,0x02000000);put(data,2,2,0,0x01ffffff);
+        put(data,1,0,0,0x03ff0000);put(data,2,0,0,0x04ffffff);put(data,3,0,0,0xc9ffffff);
+        put(data,3,1,0,0x04ffffff);put(data,2,1,0,0xc900ff00);
+        put(data,1,2,0,0x02000000);put(data,2,2,0,0xc9ffffff);
+        put(data,0,3,1,0x010000ff);
         return data;
     }
     private static void put(int[] data,int x,int y,int z,int value){data[(((y+2)%4)*4+(z+3)%4)*4+(x+1)%4]=value;}
     private static float[] traceExpected(int pixel){
-        return switch(pixel){case 0->new float[]{.93f/1.75f,.08f/1.75f,.08f/1.75f,1};case 1->new float[]{0,1f/1.03f,0,1};default->new float[]{0,0,0,1};};
+        return switch(pixel){case 0->new float[]{.93f/1.75f,.08f/1.75f,.08f/1.75f,1};case 1->new float[]{0,1f/1.03f,0,1};case 3->new float[]{0,0,1,1};default->new float[]{0,0,0,1};};
     }
     private GpuSelfTest(){}
     private static int compile(int type,String source){

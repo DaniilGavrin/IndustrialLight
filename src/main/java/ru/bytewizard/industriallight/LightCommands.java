@@ -45,6 +45,7 @@ final class LightCommands {
     }
     private static LiteralArgumentBuilder<CommandSourceStack> global(){
         return Commands.literal("global").executes(LightCommands::globalInfo)
+            .then(Commands.literal("status").executes(LightCommands::globalInfo))
             .then(Commands.literal("reset").executes(c->{GlobalLights.get(c.getSource().getLevel()).reset();return globalInfo(c);}))
             .then(setting("power",0,15,true)).then(setting("range",4,16,true)).then(setting("beam",30,170,true))
             .then(setting("bounces",0,4,false))

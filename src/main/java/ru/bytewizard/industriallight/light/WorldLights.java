@@ -46,7 +46,7 @@ public final class WorldLights {
     private long solvedCells;
     private double solverMs;
     private final Map<Long,Set<Source>> sourceIndex=new HashMap<>();
-    private final Map<Long,Boolean> invalidatedSections=new HashMap<>();
+    private final Map<BlockPos,Boolean> invalidatedBlocks=new HashMap<>();
     private final ru.bytewizard.industriallight.network.SectionSync sync=new ru.bytewizard.industriallight.network.SectionSync();
     private static final class Source {
         final BlockPos pos;
@@ -175,9 +175,18 @@ public final class WorldLights {
             for(Source s:sources.values()){s.spec=settings.apply(s.local);s.linearColor=s.spec.linearColor();invalidate(s,true);}
         }
         // Coalesce all mutations before any raycasting. No world access from a lighting worker.
-        for(Mutation m;(m=changes.poll())!=null;)invalidatedSections.merge(LightField.section(m.pos()),m.discard(),(a,b)->a||b);
-        for(var e:invalidatedSections.entrySet()){Set<Source> affected=sourceIndex.get(e.getKey());if(affected!=null)for(Source s:affected)invalidate(s,e.getValue());}
-        invalidatedSections.clear();
+        for(Mutation m;(m=changes.poll())!=null;)invalidatedBlocks.merge(m.pos(),m.discard(),(a,b)->a||b);
+        for(var e:invalidatedBlocks.entrySet()){
+            BlockPos p=e.getKey();Set<Source> affected=sourceIndex.get(LightField.section(p));
+            if(affected==null)continue;
+            for(Source s:affected){
+                int dx=p.getX()-s.pos.getX(),dy=p.getY()-s.pos.getY(),dz=p.getZ()-s.pos.getZ();
+                if(Math.abs(dx)>GRID_RADIUS||Math.abs(dz)>GRID_RADIUS||dy < -RADIUS||dy>GI_ABOVE)continue;
+                // All direct rays and GI samples are contained in this fixed source volume.
+                invalidate(s,e.getValue());
+            }
+        }
+        invalidatedBlocks.clear();
         for(ChunkPos c;(c=chunks.poll())!=null;){
             for(Source s:sources.values())if(s.pos.getX()+GRID_RADIUS>=c.getMinBlockX()&&s.pos.getX()-GRID_RADIUS<=c.getMaxBlockX()
                 &&s.pos.getZ()+GRID_RADIUS>=c.getMinBlockZ()&&s.pos.getZ()-GRID_RADIUS<=c.getMaxBlockZ()){invalidate(s,true);}
