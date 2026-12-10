@@ -12,7 +12,7 @@ The first version uses max-channel/max-scalar overlap, not physical additive irr
 3. /industriallight status shows source count, pending jobs and published sections.
 4. /industriallight sample ~ ~ ~ reports the actual field, vanilla API block/raw brightness and RGB at a loaded coordinate. Wait until pending=0. Near the source, block brightness should match the field if no other brighter vanilla source exists.
 5. Empty-hand right click cycles 15 -> 0 -> 1 ... 15. Compare levels and test a solid wall between lamp and sample. Break and reload to check invalidation.
-6. This stage is server-only. Vanilla client appearance and F3 client light are NOT yet synchronized; use the command. No GLSL renderer or GI in this commit.
+6. Client receives changed sections, binds the shared field to its light queries and requests bounded vanilla mesh rebuilds. Compare F3 block light, command results and actual brightness. This is native vanilla light shading for the first integration test, not the finished industrial renderer.
 
 ## Architecture roadmap
 - Stage 2: authoritative section sync, client field and GPU upload; debug visualization.
@@ -21,3 +21,8 @@ The first version uses max-channel/max-scalar overlap, not physical additive irr
 - Stage 5: fixtures, controls, gameplay integration and performance/compatibility validation.
 
 Shared lighting data is the contract. GPU quality may alter visual noise, reflections and shadows but must not alter authoritative gameplay brightness. Indirect lighting policy for gameplay and HDR-to-0–15 mapping need further design and measurement.
+
+## GPU compatibility milestone
+No custom graphics context, no vendor extensions and no replacement of Minecraft's renderer. A render-thread one-shot smoke test compiles GLSL 150, draws into private 2x2 RGBA8/RGBA16F framebuffers and compares all four pixels to expected values. Captures/restores the GL bindings and state it changes. Logs vendor, renderer, GL/GLSL version, limits and reported compute/SSBO support; compute/SSBO and texture array execution are NOT yet tested. The result is a diagnostic backend candidate only, not a finished rendering backend. A failed test does not disable gameplay or synchronized vanilla lighting. Native driver failures cannot be caught reliably. Use JVM flag -Dindustriallight.skipGpuTest=true to skip automatic execution; /industriallightclient gpu requests a manual rerun. /industriallightclient status reports received section count and test result. Inspect latest.log for IndustrialLight GPU lines.
+
+Section packets are bounded to 4096 packed cells, sent differentially to players within five sections of a field in each axis, maximum eight changes per five server ticks per player. Removal packets take precedence; client state resets on dimension/connection change. This is a prototype proximity-based subscription, not yet full chunk-watch integration. Vanilla brightness can lag while solver/network/mesh queues converge. The final GPU field upload and physically based lighting pass remain future work.
