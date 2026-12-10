@@ -78,7 +78,7 @@ public final class SurfacePass {
     public static void tick(){
         var mc=Minecraft.getInstance();
         if(world!=mc.level){release();scene.reset();scene.atlas.reset();world=mc.level;failed=false;traceFailed=false;pathFailed=false;idleTicks=0;}
-        SceneChanges.apply(scene);
+        SceneChanges.apply(scene,mc.level);
         if(mode==Mode.OFF||ClientField.size()==0){
             if(++idleTicks==100||mode==Mode.OFF){releaseBuffers();scene.reset();}
             return;

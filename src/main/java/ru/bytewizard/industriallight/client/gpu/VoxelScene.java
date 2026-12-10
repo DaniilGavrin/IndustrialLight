@@ -22,6 +22,30 @@ final class VoxelScene {
     private long clock,scans,revision;
     void reset(){revision++;world=null;sections.clear();materials.clear();sampled.clear();dirty.clear();positioned=false;}
     void invalidate(long key){if(positioned&&inside(key)){if(sections.remove(key)!=null)revision++;materials.remove(key);sampled.remove(key);dirty.add(key);}}
+    // Coalesce all edits in each section and publish new immutable arrays once.
+    // Neighbour-dependent shapes are refreshed by the caller's six adjacent positions.
+    void patch(ClientLevel level,Set<BlockPos> positions){
+        if(level==null||level!=world||!positioned)return;
+        Map<Long,int[]> changed=new HashMap<>(),changedIds=new HashMap<>();
+        for(BlockPos pos:positions){
+            long key=SectionPos.asLong(pos.getX()>>4,pos.getY()>>4,pos.getZ()>>4);
+            if(!inside(key)||!sections.containsKey(key))continue;
+            var chunk=level.getChunkSource().getChunk(pos.getX()>>4,pos.getZ()>>4,ChunkStatus.FULL,false);
+            if(chunk==null){invalidate(key);continue;}
+            if(level.isOutsideBuildHeight(pos))continue;
+            var state=chunk.getBlockState(pos);
+            int i=((pos.getY()&15)<<8)|((pos.getZ()&15)<<4)|(pos.getX()&15);
+            int encoded=MaterialEncoding.encode(level,pos,state);
+            int id=((encoded>>>24)&3)==1&&(encoded>>>24)!=1?atlas.id(state):0;
+            int[] old=changed.getOrDefault(key,sections.get(key));
+            int[] oldIds=changedIds.getOrDefault(key,materials.get(key));
+            if(old==null||oldIds==null){invalidate(key);continue;}
+            if(old[i]!=encoded)changed.computeIfAbsent(key,k->old.clone())[i]=encoded;
+            if(oldIds[i]!=id)changedIds.computeIfAbsent(key,k->oldIds.clone())[i]=id;
+        }
+        for(var e:changed.entrySet())if(sections.containsKey(e.getKey())){sections.put(e.getKey(),e.getValue());revision++;}
+        for(var e:changedIds.entrySet())if(materials.containsKey(e.getKey())){materials.put(e.getKey(),e.getValue());revision++;}
+    }
     void invalidateChunk(int cx,int cz){
         if(!positioned||cx<x||cx>=x+FieldVolume.SECTIONS||cz<z||cz>=z+FieldVolume.SECTIONS)return;
         for(int sy=y;sy<y+FieldVolume.SECTIONS;sy++)invalidate(SectionPos.asLong(cx,sy,cz));
