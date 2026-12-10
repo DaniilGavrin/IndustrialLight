@@ -1,0 +1,92 @@
+package ru.bytewizard.industriallight.client.gpu;
+
+/** Shared full-resolution depth reconstruction and face-aware field sampling. */
+final class SurfaceGeometryGlsl {
+    private SurfaceGeometryGlsl(){}
+    static final String FUNCTIONS="""
+        uniform sampler2D sceneDepth;
+        uniform mat4 inverseViewProjection;
+        uniform vec3 cameraLocal;
+        uniform ivec2 extent;
+
+        vec3 positionAt(ivec2 pixel,float d) {
+            vec2 uv=(vec2(pixel)+0.5)/vec2(extent);
+            vec4 p=inverseViewProjection*vec4(uv*2.0-1.0,d*2.0-1.0,1.0);
+            return p.xyz/p.w;
+        }
+        bool validPosition(vec3 p){return !any(isnan(p))&&!any(isinf(p))&&length(p)<=72.0;}
+        float depthAt(ivec2 pixel){return texelFetch(sceneDepth,clamp(pixel,ivec2(0),extent-1),0).r;}
+        // Choose the closer depth neighbour on each axis instead of quad derivatives across silhouettes.
+        vec3 axisDelta(ivec2 pixel,ivec2 axis,float d,vec3 p){
+            ivec2 lo=max(pixel-axis,ivec2(0)),hi=min(pixel+axis,extent-1);
+            float a=depthAt(lo),b=depthAt(hi);
+            bool va=any(notEqual(lo,pixel))&&a<0.999999;
+            bool vb=any(notEqual(hi,pixel))&&b<0.999999;
+            if(!va&&!vb)return vec3(0);
+            if(va&&(!vb||abs(a-d)<abs(b-d)))return p-positionAt(lo,a);
+            return positionAt(hi,b)-p;
+        }
+        vec3 normalAt(ivec2 pixel,float d,vec3 p){
+            vec3 dx=axisDelta(pixel,ivec2(1,0),d,p),dy=axisDelta(pixel,ivec2(0,1),d,p);
+            vec3 n=cross(dx,dy);
+            float l=dot(n,n);
+            if(l<1e-14||any(isnan(n))||any(isinf(n)))return vec3(0);
+            n*=inversesqrt(l);
+            if(dot(n,-p)<0.0)n=-n;
+            // Do not mix across large depth jumps. Snap almost planar voxel faces only.
+            float limit=max(0.18,length(p)*0.035);
+            if(length(dx)>limit||length(dy)>limit)return vec3(0);
+            vec3 a=abs(n);
+            if(max(a.x,max(a.y,a.z))>0.985){
+                if(a.x>=a.y&&a.x>=a.z)return vec3(sign(n.x),0,0);
+                if(a.y>=a.z)return vec3(0,sign(n.y),0);
+                return vec3(0,0,sign(n.z));
+            }
+            return n;
+        }
+        vec4 cellLight(ivec3 cell){
+            if(!inside(cell))return vec4(0);
+            uint v=texelFetch(field,physical(cell),0).r;
+            return vec4(unpackRgb(v),float(v>>24u)/15.0);
+        }
+        bool freeCell(ivec3 cell){uint k=kind(materialAt(cell));return k==0u||k==3u;}
+        // Interpolate only along the visible face, never through its normal into the wall.
+        // Unknown/solid neighbours contribute zero, and diagonal taps cannot cross two blocked sides.
+        vec4 faceLight(vec3 surface,vec3 n,bool geometryReady){
+            vec3 p=surface+n*0.12;
+            ivec3 anchor=ivec3(floor(p));
+            vec4 nearest=cellLight(anchor);
+            vec3 a=abs(n);
+            if(max(a.x,max(a.y,a.z))<0.985)return nearest;
+            if(!geometryReady||!freeCell(anchor))return nearest;
+            ivec3 u,v;
+            if(a.x>0.985){u=ivec3(0,1,0);v=ivec3(0,0,1);}
+            else if(a.y>0.985){u=ivec3(1,0,0);v=ivec3(0,0,1);}
+            else{u=ivec3(1,0,0);v=ivec3(0,1,0);}
+            vec3 q=p-(vec3(anchor)+vec3(0.5));
+            float du=dot(q,vec3(u)),dv=dot(q,vec3(v));
+            u*=du<0.0?-1:1;v*=dv<0.0?-1:1;
+            float wu=abs(du),wv=abs(dv);
+            bool okU=freeCell(anchor+u),okV=freeCell(anchor+v);
+            vec4 lu=okU?cellLight(anchor+u):vec4(0);
+            vec4 lv=okV?cellLight(anchor+v):vec4(0);
+            vec4 ld=okU&&okV&&freeCell(anchor+u+v)?cellLight(anchor+u+v):vec4(0);
+            return mix(mix(nearest,lu,wu),mix(lv,ld,wu),wv);
+        }
+        bool fixture(uint material){return (material>>24u)==1u;}
+        vec3 fixtureLight(vec3 surface,vec3 normal){
+            ivec3 block=ivec3(floor(surface-normal*0.12));
+            uint m=materialAt(block);
+            if(!fixture(m))return vec3(0);
+            return cellLight(block+ivec3(0,-1,0)).rgb;
+        }
+        vec3 toLinear(vec3 c){
+            c=max(c,vec3(0));
+            return mix(c/12.92,pow((c+0.055)/1.055,vec3(2.4)),step(vec3(0.04045),c));
+        }
+        vec3 toSrgb(vec3 c){
+            c=clamp(c,0.0,1.0);
+            return mix(12.92*c,1.055*pow(c,vec3(1.0/2.4))-0.055,step(vec3(0.0031308),c));
+        }
+        """;
+}
