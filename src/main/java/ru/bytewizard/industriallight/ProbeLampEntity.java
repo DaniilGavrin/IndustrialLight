@@ -37,12 +37,19 @@ public final class ProbeLampEntity extends BlockEntity {
             if(state.getValue(ProbeLamp.LINKED)){
                 BlockPos other=ProbeLamp.partner(pos,state);
                 if(level.hasChunkAt(other)&&!ProbeLamp.matched(state,level.getBlockState(other))){
-                    if(ProbeLamp.tail(state)){level.removeBlock(pos,false);return;}
-                    level.setBlockAndUpdate(pos,state.setValue(ProbeLamp.LINKED,false));
+                    // Partner might have been broken while this chunk was unloaded. Never
+                    // convert that orphan to an extra paid fixture. Placement fallback is explicit.
+                    level.removeBlock(pos,false);return;
+                }
+                if(ProbeLamp.tail(state)&&!level.hasChunkAt(other)){
+                    visualUnavailable(server,entity);return;
                 }
             }
             entity.refresh(server,state.getValue(ProbeLamp.POWER));
         }
+    }
+    private static void visualUnavailable(ServerLevel server,ProbeLampEntity entity){
+        entity.visual(server,new LampSpec(0,0,16,120));
     }
     @Override protected void loadAdditional(CompoundTag tag,HolderLookup.Provider registries){
         super.loadAdditional(tag,registries);
