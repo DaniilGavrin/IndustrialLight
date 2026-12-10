@@ -45,7 +45,7 @@ public final class BounceGrid {
                     int v=incoming[previous];
                     // Discrete diffuse transfer from the illuminated air adjacent to the hit face.
                     if(v==0)break;
-                    double distance=diagonal?d*Math.sqrt(2.0):d;
+                    double distance=diagonal?d*1.4142135623730951:d;
                     if(distance>range)break;
                     double weight=(diagonal?.14:.32)/(1+.35*(distance-1)*(distance-1));
                     if((m&0x04000000)!=0)weight*=.15;
@@ -56,7 +56,7 @@ public final class BounceGrid {
                 break;
             }
         }
-        return LightMath.packRgb(Math.min(.65,r),Math.min(.65,g),Math.min(.65,b));
+        return LightMath.packRadiance(Math.min(.65,r),Math.min(.65,g),Math.min(.65,b));
     }
     private static double channel(int v,int shift){return ((v>>>shift)&255)/255.0;}
     private static double albedo(int v,int shift){

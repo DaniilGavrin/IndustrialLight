@@ -36,7 +36,9 @@ public final class SurfacePass {
     private static boolean tracingMode(){return effectiveMode()==Mode.TRACE||effectiveMode()==Mode.PATH;}
     private static final EffectTargets effects=new EffectTargets();
     private static boolean fogEnabled=true,bloomEnabled=true,temporalEnabled=true,adaptiveSampling=true;
+    private static boolean diffuseCache=true;
     public static void sampling(boolean adaptive){adaptiveSampling=adaptive;effects.invalidate();}
+    public static void diffuseCache(boolean enabled){diffuseCache=enabled;effects.invalidate();}
     private static float fogDensity=0.003f;
     public static void quality(Quality next){quality=next;effects.invalidate();}
     public static void fog(boolean enabled){fogEnabled=enabled;effects.invalidate();}
@@ -71,7 +73,7 @@ public final class SurfacePass {
     public static void mode(Mode next){mode=next;failed=false;traceFailed=false;pathFailed=false;effects.invalidate();detail="mode "+next;idleTicks=0;}
     public static String status(){
         return String.format(java.util.Locale.ROOT,"Surface=%s/%s (%s), GPU light=%d, voxel sections=%d/%d, scans=%d, uploads=%d/%d, allocated=%.2f MiB, effects=%dx%d, fog=%s, bloom=%s, temporal=%s, CPU submit=%.3f ms, GPU elapsed=%s (effects=%s, composite=%s)",
-            mode,quality,detail,volume.sections(),geometry.sections(),scene.size(),scene.scans(),volume.uploads,geometry.uploads,((volume.texture!=0?FieldVolume.BYTES:0)+(geometry.texture!=0?FieldVolume.BYTES:0)+(materialIds.texture!=0?FieldVolume.BYTES:0)+(scene.atlas.texture!=0?PbrAtlas.BYTES:0)+(long)width*height*8+effects.bytes())/1048576.0,effects.width,effects.height,fogEnabled?fogDensity:0,bloomEnabled,temporalEnabled,cpuMs,timer.status(),effectsTimer.status(),compositeTimer.status())+"; PBR="+pbrEnabled+", "+scene.atlas.status()+", path bounces="+(effectiveMode()==Mode.PATH?quality.bounces:0)+", sampling="+(adaptiveSampling&&temporalEnabled?"adaptive":"full")+", history frame="+effects.frame;
+            mode,quality,detail,volume.sections(),geometry.sections(),scene.size(),scene.scans(),volume.uploads,geometry.uploads,((volume.texture!=0?FieldVolume.BYTES:0)+(geometry.texture!=0?FieldVolume.BYTES:0)+(materialIds.texture!=0?FieldVolume.BYTES:0)+(scene.atlas.texture!=0?PbrAtlas.BYTES:0)+(long)width*height*8+effects.bytes())/1048576.0,effects.width,effects.height,fogEnabled?fogDensity:0,bloomEnabled,temporalEnabled,cpuMs,timer.status(),effectsTimer.status(),compositeTimer.status())+"; PBR="+pbrEnabled+", "+scene.atlas.status()+", path bounces="+(effectiveMode()==Mode.PATH?quality.bounces:0)+", sampling="+(adaptiveSampling&&temporalEnabled?"adaptive":"full")+", diffuse cache="+(diffuseCache&&adaptiveSampling&&temporalEnabled)+", history frame="+effects.frame;
     }
     public static void tick(){
         var mc=Minecraft.getInstance();
@@ -181,6 +183,7 @@ public final class SurfacePass {
                     glUniform1i(loc("materialIds"),6);glUniform1i(loc("pbrAtlas"),7);
                     glUniform1i(loc("pbrEnabled"),pbrEnabled&&materialIds.texture!=0&&scene.atlas.texture!=0?1:0);
                     glUniform1i(loc("pathMode"),effectiveMode()==Mode.PATH?1:0);glUniform1i(loc("pathBounces"),quality.bounces);
+                    glUniform1i(loc("diffuseCache"),diffuseCache&&adaptiveSampling&&temporalEnabled?1:0);
                     boolean history=temporalEnabled&&effects.reusable(cam,volume.uploads,geometry.uploads+materialIds.uploads+scene.atlas.revision());
                     glUniform1i(loc("historyValid"),history?1:0);
                     glUniform1i(loc("bloomEnabled"),bloomEnabled?1:0);

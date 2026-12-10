@@ -4,6 +4,10 @@ public final class LightMathCheck {
     public static void main(String[] args){
         check(LightMath.level(LightMath.pack(1,0xffffff))==15,"maximum");
         check(LightMath.pack(0,0xffffff)==0,"off");
+        int weak=LightMath.packRadiance(.02,0,0);
+        check(weak!=0&&LightMath.level(weak)==0,"weak radiance survives internal bounce");
+        check(LightMath.quantizeRadiance(weak)==0,"weak radiance not published");
+        check(LightMath.level(LightMath.addRadiance(weak,weak))==1,"weak reflections accumulate");
         check(LightMath.intensity(0,-1,0,15,16)==0,"above source");
         check(LightMath.intensity(0,16,0,15,16)==0,"range");
         check(LightMath.intensity(0,2,0,15,16)>LightMath.intensity(0,8,0,15,16),"attenuation");

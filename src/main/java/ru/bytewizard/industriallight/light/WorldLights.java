@@ -148,6 +148,14 @@ public final class WorldLights {
     }
     private void commitBuild(Source s){
         dirtySections.addAll(s.complete.keySet());dirtySections.addAll(s.direct.keySet());
+        // GI accumulates weak RGB internally; publish only cells with a matching 0..15 level.
+        for(long key:s.writable){
+            int[] cells=s.building.get(key);
+            if(cells==null)continue;
+            boolean nonzero=false;
+            for(int i=0;i<cells.length;i++){cells[i]=LightMath.quantizeRadiance(cells[i]);nonzero|=cells[i]!=0;}
+            if(!nonzero)s.building.remove(key);
+        }
         s.complete=Map.copyOf(s.building);s.direct=s.pendingDirect;
         dirtySections.addAll(s.complete.keySet());dirtySections.addAll(s.direct.keySet());
         s.retaining=false;s.pendingDirect=Map.of();s.building=new HashMap<>();s.writable.clear();releaseGrid(s);
@@ -232,7 +240,7 @@ public final class WorldLights {
             if(v!=0){
                 long key=LightField.section(target);int[] section=s.building.get(key);
                 if(s.writable.add(key)){section=section==null?new int[4096]:section.clone();s.building.put(key,section);}
-                int i=LightField.index(target);section[i]=LightMath.add(section[i],v);
+                int i=LightField.index(target);section[i]=LightMath.addRadiance(section[i],v);
             }
             if(s.cursor==GRID_CELLS){
                 s.cursor=0;

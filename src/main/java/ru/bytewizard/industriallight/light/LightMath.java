@@ -46,9 +46,17 @@ public final class LightMath {
     }
     /** Linear RGB quantized consistently with the gameplay scalar. */
     public static int packRgb(double r,double g,double b){
+        return quantizeRadiance(packRadiance(r,g,b));
+    }
+    /** Internal GI values retain sub-level-one RGB until the final field is published. */
+    public static int packRadiance(double r,double g,double b){
         int a=byteValue(r),c=byteValue(g),d=byteValue(b);
         int level=(int)Math.round(15*Math.max(a,Math.max(c,d))/255.0);
-        return level==0?0:(level<<24)|(a<<16)|(c<<8)|d;
+        return (level<<24)|(a<<16)|(c<<8)|d;
+    }
+    public static int quantizeRadiance(int v){return level(v)==0?0:v;}
+    public static int addRadiance(int a,int b){
+        return packRadiance((((a>>>16)&255)+((b>>>16)&255))/255.0,(((a>>>8)&255)+((b>>>8)&255))/255.0,((a&255)+(b&255))/255.0);
     }
     private static int byteValue(double v){return (int)Math.round(255*Math.max(0,Math.min(1,v)));}
     public static int add(int a,int b){

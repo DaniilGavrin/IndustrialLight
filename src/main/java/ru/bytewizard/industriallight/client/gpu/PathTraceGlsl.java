@@ -8,6 +8,7 @@ final class PathTraceGlsl {
     static final String FUNCTIONS="""
         #if IL_PATH
         uniform int pathBounces;
+        uniform int diffuseCache;
         struct Hit { vec3 p; vec3 n; vec3 transmission; uint material; ivec3 cell; float distance; };
         bool hitVoxel(vec3 origin,vec3 direction,out Hit hit){
             ivec3 cell=ivec3(floor(origin));
@@ -82,6 +83,14 @@ final class PathTraceGlsl {
                 // rather than adding that same diffuse contribution at every path segment.
                 if(bounce+1>=pathBounces)
                     return throughput*m.albedo*(1.0-m.metal)*m.ao*sampleField(origin).rgb;
+                // The authoritative field already contains a world-space diffuse solution.
+                // Terminate on a lit rough dielectric hit rather than retrace the same diffuse
+                // transport each frame. Dark hits and glossy/metal paths continue normally.
+                if(diffuseCache!=0&&m.metal<.1&&m.rough>=.65){
+                    vec3 cached=sampleField(origin).rgb;
+                    if(max(cached.r,max(cached.g,cached.b))>0.0)
+                        return throughput*m.albedo*(1.0-m.metal)*m.ao*cached;
+                }
             }
             return vec3(0);
         }
