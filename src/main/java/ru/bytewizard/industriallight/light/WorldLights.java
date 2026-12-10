@@ -20,8 +20,8 @@ import java.util.concurrent.ConcurrentLinkedQueue;
  */
 public final class WorldLights {
     public static final int RADIUS=16;
-    private static final int BUDGET=Math.max(128,Math.min(8192,Integer.getInteger("industriallight.cellsPerTick",2048))), GRID_RADIUS=RADIUS+1, SIZE=2*GRID_RADIUS+1, CELLS=SIZE*SIZE*(RADIUS+1);
-    private static final long TIME_BUDGET=Math.max(1,Math.min(10,Integer.getInteger("industriallight.solverMillis",3)))*1_000_000L;
+    private static final int BUDGET=Math.max(128,Math.min(262144,Integer.getInteger("industriallight.cellsPerTick",65536))), GRID_RADIUS=RADIUS+1, SIZE=2*GRID_RADIUS+1, CELLS=SIZE*SIZE*(RADIUS+1);
+    private static final long TIME_BUDGET=Math.max(1,Math.min(100,Integer.getInteger("industriallight.solverMillis",30)))*1_000_000L;
     private static final int[] DIRECT_CELLS=DirectOrder.nearestFirst(SIZE,RADIUS+1,n->{
         int dx=n%SIZE-GRID_RADIUS,dz=n/SIZE%SIZE-GRID_RADIUS,dy=n/(SIZE*SIZE);
         double x=Math.max(0,Math.abs(dx)-1.5),z=Math.max(0,Math.abs(dz)-1.5),down=Math.max(0,dy-.5);
@@ -31,7 +31,11 @@ public final class WorldLights {
     private long settingsRevision=Long.MIN_VALUE;
     private GlobalLights settings;
     private static final int GI_RANGE=6, GI_ABOVE=GI_RANGE, GRID_HEIGHT=RADIUS+1+GI_ABOVE, GRID_CELLS=SIZE*SIZE*GRID_HEIGHT;
-    private static final int MAX_ACTIVE_GRIDS=4;
+    private static final int MAX_ACTIVE_GRIDS=Math.max(1,Math.min(16,Integer.getInteger("industriallight.activeGrids",8)));
+    private static final int GI_CACHE_LIMIT=Math.max(0,Math.min(256,Integer.getInteger("industriallight.giCacheSources",64)));
+    private record GiCache(BounceGrid grid,int[][] layers){}
+    private final Map<Source,GiCache> giCache=new LinkedHashMap<>(16,.75f,true);
+    private long localJobs,localRays,localGather;
     private static final Map<ServerLevel,WorldLights> WORLDS=Collections.synchronizedMap(new IdentityHashMap<>());
     private final LightField field=new LightField();
     private final Map<BlockPos,Source> sources=new LinkedHashMap<>();
@@ -59,6 +63,14 @@ public final class WorldLights {
         BounceGrid grid;
         int[] incoming,next;
         final Set<Long> writable=new HashSet<>();
+        final Set<BlockPos> edits=new LinkedHashSet<>();
+        boolean localPatch;
+        int[] patchCells;
+        BitSet patchGeometry,patchChanged,patchIncomingChanged,patchAffected,patchNextChanged;
+        int[][] bounceLayers;
+        GiCache patchCache;
+        Map<Long,int[]> patchCombined;
+        final Set<Long> patchWritable=new HashSet<>();
         boolean queued,invalid=true,discardPublished=true,retaining,giAgain;
         Map<Long,int[]> complete=Map.of(),direct=Map.of(),pendingDirect=Map.of(),building=new HashMap<>();
         Source(BlockPos p,LampSpec local,LampSpec spec){pos=p.immutable();this.local=local;this.spec=spec;linearColor=spec.linearColor();}
@@ -75,7 +87,7 @@ public final class WorldLights {
     }
     public static void remove(ServerLevel level,BlockPos pos){
         WorldLights w=existing(level);if(w==null)return;
-        Source s=w.sources.remove(pos);if(s!=null){w.index(s,false);w.withdraw(s);w.dequeue(s);}
+        Source s=w.sources.remove(pos);if(s!=null){w.index(s,false);w.giCache.remove(s);w.withdraw(s);w.dequeue(s);}
         w.publish();
     }
     public static boolean nearby(ServerLevel level,BlockPos pos){WorldLights w=existing(level);return w!=null&&w.sourceIndex.containsKey(LightField.section(pos));}
@@ -105,7 +117,7 @@ public final class WorldLights {
     public static void forgetPlayer(java.util.UUID player){synchronized(WORLDS){for(WorldLights w:WORLDS.values())w.sync.forget(player);}}
     public static String stats(ServerLevel level){
         WorldLights w=existing(level);
-        return w==null?"sources=0, pending=0, sections=0":"sources="+w.sources.size()+", pending="+w.pending()+", direct pending="+w.directQueue.size()+", GI pending="+w.giQueue.size()+", sections="+w.field.sections()+", GI bounces="+w.giBounces+", shadow samples="+w.shadowSamples+", optics=diffuse-area, area samples="+DiffuseAreaLight.samples(w.shadowSamples)+", GI above="+GI_ABOVE+", active grids="+w.activeGrids+", processed cells="+w.solvedCells+", solver ms="+String.format(java.util.Locale.ROOT,"%.3f",w.solverMs)+", "+w.sync.stats();
+        return w==null?"sources=0, pending=0, sections=0":"sources="+w.sources.size()+", pending="+w.pending()+", direct pending="+w.directQueue.size()+", GI pending="+w.giQueue.size()+", sections="+w.field.sections()+", GI bounces="+w.giBounces+", shadow samples="+w.shadowSamples+", optics=diffuse-area, area samples="+DiffuseAreaLight.samples(w.shadowSamples)+", GI above="+GI_ABOVE+", active grids="+w.activeGrids+", local jobs="+w.localJobs+", local rays="+w.localRays+", local GI="+w.localGather+", GI cache="+w.giCache.size()+", processed cells="+w.solvedCells+", solver ms="+String.format(java.util.Locale.ROOT,"%.3f",w.solverMs)+", "+w.sync.stats();
     }
     /** Read-only scan of published fields, bounded to 27 nearest sections. */
     public static String giReport(ServerLevel level,BlockPos near){
@@ -156,7 +168,7 @@ public final class WorldLights {
         }
         return null;
     }
-    private void invalidate(Source s,boolean discard){s.invalid=true;s.discardPublished|=discard;enqueue(s);}
+    private void invalidate(Source s,boolean discard){giCache.remove(s);s.invalid=true;s.discardPublished|=discard;enqueue(s);}
     private void refreshGi(Source s){
         if(giBounces==0||s.invalid||!s.spec.emitting())return;
         if(s.queued){
@@ -171,6 +183,7 @@ public final class WorldLights {
     }
     private void resetBuild(Source s){
         s.pendingDirect=Map.of();s.building=new HashMap<>();s.writable.clear();s.cursor=0;s.phase=0;s.bounce=0;s.giAgain=false;releaseGrid(s);
+        clearPatch(s);s.bounceLayers=null;
     }
     private void withdraw(Source s){
         dirtySections.addAll(s.complete.keySet());dirtySections.addAll(s.direct.keySet());s.complete=Map.of();s.direct=Map.of();
@@ -180,7 +193,7 @@ public final class WorldLights {
         dequeue(s);
         if(s.discardPublished||!s.spec.emitting())withdraw(s);
         else{resetBuild(s);s.retaining=!s.complete.isEmpty();}
-        s.invalid=false;s.discardPublished=false;
+        s.invalid=false;s.discardPublished=false;s.edits.clear();
         if(s.spec.emitting()){
             // A genuinely new source should not wait behind distant GI rebuilds.
             if(s.complete.isEmpty()){s.queued=true;directQueue.addFirst(s);}
@@ -195,9 +208,12 @@ public final class WorldLights {
             if(s.retaining||s.writable.isEmpty())return;
             dirtySections.addAll(s.writable);
         }
-        s.direct=Map.copyOf(s.building);s.complete=s.direct;
+        Map<Long,int[]> next=Map.copyOf(s.building);
+        if(finalPass){s.pendingDirect=next;}
+        // Retained sources keep the last complete direct+GI field until the new
+        // complete result is ready. Never publish a direct-only intermediate dip.
+        if(!s.retaining||!finalPass||s.phase==4){s.direct=next;s.complete=next;if(finalPass)s.retaining=false;}
         s.writable.clear(); // later writes copy the published arrays
-        if(finalPass){s.pendingDirect=s.direct;s.retaining=false;}
     }
     private void publishBounce(Source s){
         // Keep weak radiance in the working grid for subsequent bounces. Quantize
@@ -209,12 +225,17 @@ public final class WorldLights {
             if(nonzero)result.put(e.getKey(),cells);
         }
         dirtySections.addAll(s.complete.keySet());dirtySections.addAll(result.keySet());
-        s.complete=Map.copyOf(result);s.retaining=false;
+        s.complete=Map.copyOf(result);s.direct=s.pendingDirect;s.retaining=false;
     }
     private void commitBuild(Source s){
         boolean again=s.giAgain;
+        if(s.grid!=null&&s.bounceLayers!=null&&giBounces>0&&GI_CACHE_LIMIT>0){
+            giCache.put(s,new GiCache(s.grid,s.bounceLayers));
+            while(giCache.size()>GI_CACHE_LIMIT)giCache.remove(giCache.keySet().iterator().next());
+        }
         s.retaining=false;s.pendingDirect=Map.of();s.building=new HashMap<>();s.writable.clear();s.giAgain=false;releaseGrid(s);
-        if(again)refreshGi(s);
+        clearPatch(s);s.bounceLayers=null;
+        if(!s.edits.isEmpty())beginPatch(s);else if(again)refreshGi(s);
     }
     private void releaseGrid(Source s){
         if(s.grid!=null){activeGrids--;s.grid=null;s.incoming=null;s.next=null;}
@@ -240,25 +261,22 @@ public final class WorldLights {
             for(Source s:affected){
                 int dx=p.getX()-s.pos.getX(),dy=p.getY()-s.pos.getY(),dz=p.getZ()-s.pos.getZ();
                 if(Math.abs(dx)>GRID_RADIUS||Math.abs(dz)>GRID_RADIUS||dy < -RADIUS||dy>GI_ABOVE)continue;
-                // All direct rays and GI samples are contained in this fixed source volume.
-                // The thin fixture occupies y=.875..1; all direct rays from a
-                // same-height or lower fixture start below that and travel down.
-                // Its insertion/removal cannot invalidate those direct rays.
-                if(mutation.fixture()&&dy>=0){refreshGi(s);continue;}
-                invalidate(s,mutation.discard());
+                // Geometry edits are queued against the last committed source snapshot.
+                // Never withdraw a whole lamp merely because a door changed collision shape.
+                if(s.spec.emitting())s.edits.add(p);
             }
         }
         invalidatedBlocks.clear();
         for(ChunkChange change;(change=chunks.poll())!=null;){
             ChunkPos c=change.pos();
             for(Source s:sources.values())if(s.pos.getX()+GRID_RADIUS>=c.getMinBlockX()&&s.pos.getX()-GRID_RADIUS<=c.getMaxBlockX()
-                &&s.pos.getZ()+GRID_RADIUS>=c.getMinBlockZ()&&s.pos.getZ()-GRID_RADIUS<=c.getMaxBlockZ()){invalidate(s,change.discard());}
+                &&s.pos.getZ()+GRID_RADIUS>=c.getMinBlockZ()&&s.pos.getZ()-GRID_RADIUS<=c.getMaxBlockZ()){invalidate(s,false);}
         }
         for(var it=sources.values().iterator();it.hasNext();){
             Source s=it.next();
-            if(!level.hasChunkAt(s.pos)){index(s,false);withdraw(s);dequeue(s);it.remove();continue;}
+            if(!level.hasChunkAt(s.pos)){index(s,false);giCache.remove(s);withdraw(s);dequeue(s);it.remove();continue;}
             BlockState state=level.getBlockState(s.pos);
-            if(!state.is(IndustrialLight.PROBE.get())||ProbeLamp.tail(state)){index(s,false);withdraw(s);dequeue(s);it.remove();continue;}
+            if(!state.is(IndustrialLight.PROBE.get())||ProbeLamp.tail(state)){index(s,false);giCache.remove(s);withdraw(s);dequeue(s);it.remove();continue;}
             Direction facing=state.getValue(ProbeLamp.FACING);
             BlockPos other=s.pos.relative(facing);
             boolean extended=state.getValue(ProbeLamp.LINKED)&&level.hasChunkAt(other)&&ProbeLamp.matched(state,level.getBlockState(other));
@@ -272,6 +290,7 @@ public final class WorldLights {
             if(level.getBlockEntity(s.pos) instanceof ru.bytewizard.industriallight.ProbeLampEntity entity)entity.visual(level,s.spec);
             if(extended&&level.getBlockEntity(other) instanceof ru.bytewizard.industriallight.ProbeLampEntity tail)tail.visual(level,s.spec);
             if(s.invalid)restart(s);
+            else if(s.phase==4&&!s.queued&&!s.edits.isEmpty())beginPatch(s);
         }
         int remaining=BUDGET;
         long start=System.nanoTime();
@@ -282,7 +301,7 @@ public final class WorldLights {
             if(s.phase==1&&s.grid==null){
                 s.grid=new BounceGrid(SIZE,GRID_HEIGHT,SIZE);activeGrids++;
             }
-            int batch=Math.min(64,remaining);
+            int batch=Math.min(256,remaining);
             for(int i=0;i<batch&&s.phase<4;i++){
                 step(level,s);solvedCells++;remaining--;
                 if(s.phase==1&&s.grid==null)break;
@@ -299,6 +318,7 @@ public final class WorldLights {
         sync.tick(level,merged);
     }
     private void step(ServerLevel level,Source s){
+        if(s.localPatch){stepPatch(level,s);return;}
         if(s.phase==0){
             solve(level,s,DIRECT_CELLS[s.cursor++]);
             if(s.cursor==DIRECT_CELLS.length){
@@ -318,13 +338,13 @@ public final class WorldLights {
                 int[] section=s.building.get(LightField.section(target));
                 if(section!=null)s.grid.direct[n]=section[LightField.index(target)];
             }
-            if(s.cursor==GRID_CELLS){s.phase=2;s.cursor=0;s.incoming=s.grid.direct;s.next=new int[GRID_CELLS];}
+            if(s.cursor==GRID_CELLS){s.phase=2;s.cursor=0;s.incoming=s.grid.direct;s.next=new int[GRID_CELLS];s.bounceLayers=new int[giBounces][];}
         }else if(s.phase==2){
             // Same bounded source volume as direct illumination. No lighting through unknown chunks.
             int dist=dx*dx+dz*dz+dy*dy;
             if(s.extended){int x=dx-s.facing.getStepX(),z=dz-s.facing.getStepZ();dist=Math.min(dist,x*x+z*z+dy*dy);}
             if(dist<=s.spec.range()*s.spec.range())s.next[n]=s.grid.gather(n,s.incoming,GI_RANGE);
-            if(s.cursor==GRID_CELLS){s.phase=3;s.cursor=0;}
+            if(s.cursor==GRID_CELLS){s.bounceLayers[s.bounce]=s.next;s.phase=3;s.cursor=0;}
         }else if(s.phase==3){
             int v=s.next[n];
             if(v!=0){
@@ -334,16 +354,16 @@ public final class WorldLights {
             }
             if(s.cursor==GRID_CELLS){
                 s.cursor=0;
-                publishBounce(s);
+                if(!s.retaining||s.bounce+1>=giBounces)publishBounce(s);
                 if(++s.bounce>=giBounces)s.phase=4;
                 else{s.incoming=s.next;s.next=new int[GRID_CELLS];s.phase=2;}
             }
         }
     }
-    private void solve(ServerLevel level,Source s,int n){
+    private int directValue(ServerLevel level,Source s,int n){
         int dx=n%SIZE-GRID_RADIUS,dz=(n/SIZE)%SIZE-GRID_RADIUS,dy=n/(SIZE*SIZE);
         BlockPos target=s.pos.offset(dx,-dy,dz);
-        if(level.isOutsideBuildHeight(target)||!loaded(level,s.pos,target))return;
+        if(level.isOutsideBuildHeight(target)||!loaded(level,s.pos,target))return 0;
         // A cell containing farmland or a bottom slab still contains free air above
         // its collision shape. Sample that air, not the solid center of the block.
         var shape=level.getBlockState(target).getCollisionShape(level,target);
@@ -360,11 +380,146 @@ public final class WorldLights {
             BlockPos second=s.pos.relative(s.facing);
             if(loaded(level,second,target))packed=LightMath.add(packed,segment(level,s,second,end));
         }
+        return packed;
+    }
+    private void solve(ServerLevel level,Source s,int n){
+        int packed=directValue(level,s,n);
         if(packed==0)return;
+        BlockPos target=directTarget(s,n);
         long key=LightField.section(target);
         int[] cells=s.building.get(key);
         if(s.writable.add(key)){cells=cells==null?new int[4096]:cells.clone();s.building.put(key,cells);}
         cells[LightField.index(target)]=packed;
+    }
+    private static BlockPos directTarget(Source s,int n){
+        return s.pos.offset(n%SIZE-GRID_RADIUS,-(n/(SIZE*SIZE)),n/SIZE%SIZE-GRID_RADIUS);
+    }
+    private static BlockPos gridTarget(Source s,int n){
+        return s.pos.offset(n%SIZE-GRID_RADIUS,GI_ABOVE-n/(SIZE*SIZE),n/SIZE%SIZE-GRID_RADIUS);
+    }
+    private static int at(Map<Long,int[]> map,BlockPos p){
+        int[] a=map.get(LightField.section(p));return a==null?0:a[LightField.index(p)];
+    }
+    private static void write(Map<Long,int[]> map,Set<Long> writable,BlockPos p,int v){
+        long key=LightField.section(p);int[] a=map.get(key);
+        if(writable.add(key)){a=a==null?new int[4096]:a.clone();map.put(key,a);}
+        a[LightField.index(p)]=v;
+    }
+    private static void prune(Map<Long,int[]> map,Set<Long> touched){
+        for(long key:touched){
+            int[] a=map.get(key);if(a==null)continue;
+            boolean nonzero=false;for(int v:a)if(v!=0){nonzero=true;break;}
+            if(!nonzero)map.remove(key);
+        }
+    }
+    private void clearPatch(Source s){
+        s.localPatch=false;s.patchCells=null;s.patchGeometry=null;s.patchChanged=null;
+        s.patchIncomingChanged=null;s.patchAffected=null;s.patchNextChanged=null;
+        s.patchCache=null;s.patchCombined=null;s.patchWritable.clear();
+    }
+    private void beginPatch(Source s){
+        if(!s.spec.emitting()){s.edits.clear();return;}
+        // Very large edits use a retained full rebuild; bound the footprint planning work.
+        if(s.edits.size()>32){invalidate(s,false);return;}
+        var edits=new ArrayList<>(s.edits);s.edits.clear();
+        resetBuild(s);s.retaining=true;s.localPatch=true;s.building=new HashMap<>(s.direct);
+        s.patchCache=giCache.get(s);s.patchGeometry=new BitSet(GRID_CELLS);
+        s.patchChanged=new BitSet(GRID_CELLS);s.patchIncomingChanged=new BitSet(GRID_CELLS);
+        int[] work=new int[DIRECT_CELLS.length];int count=0;
+        for(BlockPos p:edits){
+            int x=p.getX()-s.pos.getX()+GRID_RADIUS,y=s.pos.getY()-p.getY()+GI_ABOVE,z=p.getZ()-s.pos.getZ()+GRID_RADIUS;
+            if(x>=0&&x<SIZE&&y>=0&&y<GRID_HEIGHT&&z>=0&&z<SIZE)s.patchGeometry.set((y*SIZE+z)*SIZE+x);
+        }
+        // A changed voxel can affect rays that traverse it, not just its own cell.
+        // Include previously blocked rays as well, so opening a door restores light.
+        for(int n:DIRECT_CELLS){
+            int x=n%SIZE-GRID_RADIUS,y=-(n/(SIZE*SIZE)),z=n/SIZE%SIZE-GRID_RADIUS;
+            for(BlockPos p:edits){
+                int bx=p.getX()-s.pos.getX(),by=p.getY()-s.pos.getY(),bz=p.getZ()-s.pos.getZ();
+                if(LocalLightEdits.touches(x,y,z,0,0,bx,by,bz)
+                    ||(s.extended&&LocalLightEdits.touches(x,y,z,s.facing.getStepX(),s.facing.getStepZ(),bx,by,bz))){
+                    work[count++]=n;break;
+                }
+            }
+        }
+        s.patchCells=Arrays.copyOf(work,count);localJobs++;enqueue(s);
+    }
+    private void preparePatchBounce(Source s){
+        BitSet dependencies=(BitSet)s.patchIncomingChanged.clone();dependencies.or(s.patchGeometry);
+        s.patchAffected=LocalLightEdits.expand(dependencies,SIZE,GRID_HEIGHT,GI_RANGE);
+        s.patchNextChanged=new BitSet(GRID_CELLS);
+        s.next=s.bounceLayers[s.bounce].clone();
+        s.cursor=0;s.phase=2;
+    }
+    private void finishPatch(Source s){
+        prune(s.patchCombined,s.patchWritable);
+        dirtySections.addAll(s.patchWritable);
+        // Direct cells and their combined direct+indirect result commit in one
+        // server-thread transaction. No reader sees a cleared intermediate map.
+        s.direct=s.pendingDirect;s.complete=Map.copyOf(s.patchCombined);
+        s.phase=4;s.retaining=false;
+    }
+    private void stepPatch(ServerLevel level,Source s){
+        if(s.phase==0){
+            if(s.cursor<s.patchCells.length){
+                int n=s.patchCells[s.cursor++];BlockPos p=directTarget(s,n);
+                int old=at(s.building,p),v=directValue(level,s,n);localRays++;
+                if(old!=v){write(s.building,s.writable,p,v);int gridIndex=n+GI_ABOVE*SIZE*SIZE;s.patchChanged.set(gridIndex);s.patchIncomingChanged.set(gridIndex);}
+                if(s.cursor<s.patchCells.length)return;
+            }
+            prune(s.building,s.writable);
+            s.pendingDirect=Map.copyOf(s.building);
+            // The old complete field stays live while the replacement is built.
+            if(giBounces==0){
+                dirtySections.addAll(s.writable);s.direct=s.pendingDirect;s.complete=s.direct;
+                s.phase=4;s.retaining=false;return;
+            }
+            s.writable.clear();s.cursor=0;s.phase=1;
+            if(s.patchCache==null||s.patchCache.layers().length!=giBounces){
+                // Cache eviction: full GI only for this source, still no blackout.
+                s.localPatch=false;s.patchCache=null;
+            }
+            return;
+        }
+        if(s.phase==1){
+            GiCache cache=s.patchCache;
+            System.arraycopy(cache.grid().material,0,s.grid.material,0,GRID_CELLS);
+            System.arraycopy(cache.grid().direct,0,s.grid.direct,0,GRID_CELLS);
+            s.bounceLayers=cache.layers().clone();
+            for(int n=s.patchGeometry.nextSetBit(0);n>=0;n=s.patchGeometry.nextSetBit(n+1)){
+                BlockPos p=gridTarget(s,n);
+                int m=ru.bytewizard.industriallight.material.MaterialEncoding.UNKNOWN;
+                if(!level.isOutsideBuildHeight(p)&&level.hasChunkAt(p))
+                    m=ru.bytewizard.industriallight.material.MaterialEncoding.encode(level,p,level.getBlockState(p));
+                s.grid.material[n]=m;
+            }
+            for(int n=s.patchIncomingChanged.nextSetBit(0);n>=0;n=s.patchIncomingChanged.nextSetBit(n+1))
+                s.grid.direct[n]=at(s.pendingDirect,gridTarget(s,n));
+            s.incoming=s.grid.direct;preparePatchBounce(s);return;
+        }
+        if(s.phase==2){
+            int n=s.patchAffected.nextSetBit(s.cursor);
+            if(n>=0){
+                s.cursor=n+1;
+                int dx=n%SIZE-GRID_RADIUS,dz=n/SIZE%SIZE-GRID_RADIUS,dy=n/(SIZE*SIZE)-GI_ABOVE;
+                int dist=dx*dx+dz*dz+dy*dy;
+                if(s.extended){int x=dx-s.facing.getStepX(),z=dz-s.facing.getStepZ();dist=Math.min(dist,x*x+z*z+dy*dy);}
+                int v=dist<=s.spec.range()*s.spec.range()?s.grid.gather(n,s.incoming,GI_RANGE):0;localGather++;
+                if(v!=s.next[n]){s.next[n]=v;s.patchNextChanged.set(n);s.patchChanged.set(n);}
+                return;
+            }
+            s.bounceLayers[s.bounce]=s.next;
+            if(++s.bounce<giBounces){s.incoming=s.next;s.patchIncomingChanged=s.patchNextChanged;preparePatchBounce(s);}
+            else{s.phase=3;s.cursor=0;s.patchCombined=new HashMap<>(s.complete);}
+            return;
+        }
+        int n=s.patchChanged.nextSetBit(s.cursor);
+        if(n<0){finishPatch(s);return;}
+        s.cursor=n+1;
+        int v=s.grid.direct[n];
+        for(int[] layer:s.bounceLayers)v=LightMath.addRadiance(v,layer[n]);
+        v=LightMath.quantizeRadiance(v);BlockPos p=gridTarget(s,n);
+        if(v!=at(s.complete,p))write(s.patchCombined,s.patchWritable,p,v);
     }
     private int segment(ServerLevel level,Source s,BlockPos pos,Vec3 end){
         boolean xAxis=s.facing.getAxis()==Direction.Axis.X;

@@ -7,7 +7,7 @@ import java.util.*;
 
 /** Server-owned per-player differential stream. The source arrays never mutate. */
 public final class SectionSync {
-    private static final int RADIUS=5, MAX_UPDATES=8;
+    private static final int RADIUS=5, MAX_UPDATES=24;
     private static final class State {
         final ServerPlayer player;
         final Map<Long,int[]> sent=new HashMap<>();
@@ -32,7 +32,7 @@ public final class SectionSync {
             &&Math.abs(SectionPos.y(k)-(p.getBlockY()>>4))<=RADIUS;
     }
     public void tick(ServerLevel level,Map<Long,int[]> sections){
-        if(level.getGameTime()%5!=0)return;
+        if(level.getGameTime()%2!=0)return;
         Set<UUID> active=new HashSet<>();
         var dim=level.dimension().location();
         for(ServerPlayer p:level.players()){

@@ -13,8 +13,8 @@ import static org.lwjgl.opengl.GL32C.*;
  * CPU arrays x,z,y map directly to GPU axes x,z,y.
  */
 final class FieldVolume implements AutoCloseable {
-    // Odd dimensions keep the camera section centered. Default 112^3, optional 80^3 or 144^3.
-    static final int SECTIONS=2*Math.max(2,Math.min(4,Integer.getInteger("industriallight.volumeRadius",3)))+1,
+    // Odd dimensions keep the camera section centered. Default 144^3, optional 80^3 or 112^3.
+    static final int SECTIONS=2*Math.max(2,Math.min(4,Integer.getInteger("industriallight.volumeRadius",4)))+1,
         SIZE=SECTIONS*16,BYTES=SIZE*SIZE*SIZE*4,SLOTS=SECTIONS*SECTIONS*SECTIONS;
     private static final int[] UNPACK={GL_UNPACK_ALIGNMENT,GL_UNPACK_ROW_LENGTH,GL_UNPACK_IMAGE_HEIGHT,GL_UNPACK_SKIP_ROWS,GL_UNPACK_SKIP_PIXELS,GL_UNPACK_SKIP_IMAGES,GL_UNPACK_SWAP_BYTES};
     private final int empty;

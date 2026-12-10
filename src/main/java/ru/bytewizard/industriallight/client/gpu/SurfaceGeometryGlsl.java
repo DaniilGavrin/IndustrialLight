@@ -138,7 +138,11 @@ final class SurfaceGeometryGlsl {
         vec4 fallbackLight(vec3 surface,vec3 p){
             vec3 q=surface-normalize(p)*.035;
             // Do not sample through opaque or unknown geometry, even at a broken depth edge.
-            return emptyPoint(q)?sampleField(q):vec4(0);
+            ivec3 cell=ivec3(floor(q));
+            // Unknown geometry is not proof of an occluder for the already
+            // rendered camera-visible surface. Keep authoritative color during streaming.
+            uint m=materialAt(cell);
+            return (emptyPoint(q)||(inside(cell)&&kind(m)==2u))?sampleField(q):vec4(0);
         }
         vec3 toLinear(vec3 c){
             c=max(c,vec3(0));

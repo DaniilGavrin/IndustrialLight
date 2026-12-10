@@ -11,7 +11,7 @@ import java.util.*;
  * Two sections per client tick; dirty and nearby sections take precedence.
  */
 final class VoxelScene {
-    private static final int BUDGET=2;
+    private static final int BUDGET=4;
     private final Map<Long,int[]> sections=new HashMap<>(),materials=new HashMap<>();
     final PbrAtlas atlas=new PbrAtlas();
     private final Map<Long,Long> sampled=new HashMap<>();
