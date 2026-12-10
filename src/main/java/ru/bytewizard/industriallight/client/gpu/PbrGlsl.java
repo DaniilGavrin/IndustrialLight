@@ -16,10 +16,10 @@ final class PbrGlsl {
             ivec2 tile=ivec2(int(id)%16,int(id)/16)*16;
             return texelFetch(pbrAtlas,tile+ivec2(clamp(fract(uv)*16.0,vec2(0),vec2(15)))+ivec2(0,plane*256),0);
         }
-        Pbr materialSample(uint packed,ivec3 cell,vec3 p,vec3 n){
+        Pbr materialSample(uint encodedMaterial,ivec3 cell,vec3 p,vec3 n){
             Pbr m;
-            m.albedo=linearAlbedo(packed);m.normal=n;m.rough=roughness(packed);
-            m.metal=metallic(packed)?1.0:0.0;m.f0=.04;m.ao=1.0;
+            m.albedo=linearAlbedo(encodedMaterial);m.normal=n;m.rough=roughness(encodedMaterial);
+            m.metal=metallic(encodedMaterial)?1.0:0.0;m.f0=.04;m.ao=1.0;
             uint id=materialId(cell);if(id==0u)return m;
             vec3 t=abs(n.x)>.5?vec3(0,0,1):vec3(1,0,0);
             vec3 b=normalize(cross(n,t));t=normalize(cross(b,n));
