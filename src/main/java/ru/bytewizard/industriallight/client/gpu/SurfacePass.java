@@ -41,7 +41,8 @@ public final class SurfacePass {
     private static boolean needsGeometry(){return effectiveMode()==Mode.TRACE||effectiveMode()==Mode.LIGHT||mode==Mode.GEOMETRY;}
     private static Mode mode=Boolean.getBoolean("industriallight.disableSurface")?Mode.OFF:Mode.LIGHT;
     private static final FieldVolume volume=new FieldVolume();
-    private static final PassTimer timer=new PassTimer();
+    private static final PassTimer timer=new PassTimer(),effectsTimer=new PassTimer(),compositeTimer=new PassTimer();
+    private static final java.util.Map<Integer,java.util.Map<String,Integer>> uniforms=new java.util.HashMap<>();
     private static int program,compatProgram,traceProgram,vao,fbo,color,width,height;
     private static Object world;
     private static boolean failed,traceFailed;
@@ -59,8 +60,8 @@ public final class SurfacePass {
     private SurfacePass(){}
     public static void mode(Mode next){mode=next;failed=false;traceFailed=false;effects.invalidate();detail="mode "+next;idleTicks=0;}
     public static String status(){
-        return String.format(java.util.Locale.ROOT,"Surface=%s/%s (%s), GPU light=%d, voxel sections=%d/%d, scans=%d, uploads=%d/%d, allocated=%.2f MiB, effects=%dx%d, fog=%s, bloom=%s, temporal=%s, CPU submit=%.3f ms, GPU elapsed=%s",
-            mode,quality,detail,volume.sections(),geometry.sections(),scene.size(),scene.scans(),volume.uploads,geometry.uploads,((volume.texture!=0?FieldVolume.BYTES:0)+(geometry.texture!=0?FieldVolume.BYTES:0)+(long)width*height*8+effects.bytes())/1048576.0,effects.width,effects.height,fogEnabled?fogDensity:0,bloomEnabled,temporalEnabled,cpuMs,timer.status());
+        return String.format(java.util.Locale.ROOT,"Surface=%s/%s (%s), GPU light=%d, voxel sections=%d/%d, scans=%d, uploads=%d/%d, allocated=%.2f MiB, effects=%dx%d, fog=%s, bloom=%s, temporal=%s, CPU submit=%.3f ms, GPU elapsed=%s (effects=%s, composite=%s)",
+            mode,quality,detail,volume.sections(),geometry.sections(),scene.size(),scene.scans(),volume.uploads,geometry.uploads,((volume.texture!=0?FieldVolume.BYTES:0)+(geometry.texture!=0?FieldVolume.BYTES:0)+(long)width*height*8+effects.bytes())/1048576.0,effects.width,effects.height,fogEnabled?fogDensity:0,bloomEnabled,temporalEnabled,cpuMs,timer.status(),effectsTimer.status(),compositeTimer.status());
     }
     public static void tick(){
         var mc=Minecraft.getInstance();
@@ -146,7 +147,9 @@ public final class SurfacePass {
                 glActiveTexture(GL_TEXTURE3);glBindTexture(GL_TEXTURE_3D,needsGeometry()?geometry.texture:volume.texture);
                 boolean traced=useTrace()&&traceProgram!=0;
                 if(traced){
-                    // Texture allocation can alter unit 0; restore the scene binding below.
+                    try{
+                    effectsTimer.begin();
+                    // Allocate private textures on unit 4; keep scene color and depth untouched.
                     glActiveTexture(GL_TEXTURE4);effects.ensure(w,h);effects.bind();
                     program=traceProgram;glUseProgram(program);
                     commonUniforms(stack,inv,cam,w,h);
@@ -164,7 +167,13 @@ public final class SurfacePass {
                     glUniform1i(loc("fogSteps"),fogEnabled?quality.fog:0);glUniform1f(loc("fogDensity"),fogDensity);
                     glDrawArrays(GL_TRIANGLES,0,3);
                     effects.finish(vp,cam,volume.uploads,geometry.uploads);
-                }else{if(effects.width!=0)effects.close();else effects.invalidate();}
+                    }catch(RuntimeException|LinkageError failure){
+                        traced=false;traceFailed=true;effects.close();
+                        LOG.warn("IndustrialLight half-resolution effects failed; keeping surface composite",failure);
+                    }finally{effectsTimer.end();}
+                }
+                if(!traced){if(effects.width!=0)effects.close();else effects.invalidate();effectsTimer.close();}
+                compositeTimer.begin();
                 glBindFramebuffer(GL_FRAMEBUFFER,fbo);glViewport(0,0,w,h);
                 program=compatProgram;glUseProgram(program);
                 commonUniforms(stack,inv,cam,w,h);
@@ -180,8 +189,10 @@ public final class SurfacePass {
                 // No sampling a color/depth attachment of the current draw framebuffer.
                 glBindFramebuffer(GL_READ_FRAMEBUFFER,fbo);glBindFramebuffer(GL_DRAW_FRAMEBUFFER,main);
                 glBlitFramebuffer(0,0,w,h,0,0,w,h,GL_COLOR_BUFFER_BIT,GL_NEAREST);
+                compositeTimer.end();
                 return true;
             }finally{
+                compositeTimer.end();
                 glUseProgram(oldProgram);glBindVertexArray(oldVao);
                 glBindFramebuffer(GL_DRAW_FRAMEBUFFER,draw);glBindFramebuffer(GL_READ_FRAMEBUFFER,read);
                 glBindBuffer(GL_PIXEL_UNPACK_BUFFER,unpack);
@@ -201,7 +212,7 @@ public final class SurfacePass {
         glUniform3f(loc("cameraLocal"),(float)(cam.x-volume.x*16.0),(float)(cam.y-volume.y*16.0),(float)(cam.z-volume.z*16.0));
         glUniform2i(loc("extent"),w,h);glUniform3i(loc("volumeOffset"),volume.offsetX(),volume.offsetY(),volume.offsetZ());
     }
-    private static int loc(String name){return glGetUniformLocation(program,name);}
+    private static int loc(String name){return uniforms.computeIfAbsent(program,k->new java.util.HashMap<>()).computeIfAbsent(name,k->glGetUniformLocation(program,k));}
     private static int compile(int type,String src){
         int shader=glCreateShader(type);
         try{
@@ -255,11 +266,11 @@ public final class SurfacePass {
     }
     private static void deleteTarget(){if(fbo!=0)glDeleteFramebuffers(fbo);if(color!=0)glDeleteTextures(color);fbo=color=width=height=0;}
     private static void releaseBuffers(){
-        deleteTarget();effects.close();volume.close();geometry.close();timer.close();cpuMs=0;
+        deleteTarget();effects.close();volume.close();geometry.close();timer.close();effectsTimer.close();compositeTimer.close();cpuMs=0;
     }
     private static void release(){
         releaseBuffers();
         if(vao!=0)glDeleteVertexArrays(vao);if(compatProgram!=0)glDeleteProgram(compatProgram);if(traceProgram!=0)glDeleteProgram(traceProgram);
-        vao=program=compatProgram=traceProgram=0;cpuMs=0;
+        vao=program=compatProgram=traceProgram=0;uniforms.clear();cpuMs=0;
     }
 }
