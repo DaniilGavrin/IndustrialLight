@@ -26,8 +26,9 @@ public final class GpuDiagnostics {
             if(!caps.OpenGL32){status="Safe mode: OpenGL 3.2 unavailable";LOG.warn(status);return;}
             boolean rgba8=GpuSelfTest.test(GL_RGBA8);
             boolean hdr=rgba8&&GpuSelfTest.test(GL_RGBA16F);
-            status=String.format(Locale.ROOT,"%s; GLSL 150 RGBA8=%s, RGBA16F=%s; %s",renderer,rgba8?"PASS":"FAIL",hdr?"PASS":"FAIL",
-                hdr?"HDR candidate":rgba8?"RGBA8 fallback":"vanilla lighting fallback");
+            boolean field=hdr&&GpuSelfTest.testField();
+            status=String.format(Locale.ROOT,"%s; GLSL 150 RGBA8=%s, RGBA16F=%s, R32UI 3D field=%s; %s",renderer,rgba8?"PASS":"FAIL",hdr?"PASS":"FAIL",hdr?(field?"PASS":"FAIL"):"SKIPPED",
+                field?"HDR field candidate":hdr?"HDR only; field alternative required":rgba8?"RGBA8 fallback":"vanilla lighting fallback");
             LOG.info("IndustrialLight GPU: {}",status);
         }catch(RuntimeException|LinkageError e){
             status="Safe mode: "+e.getClass().getSimpleName();
