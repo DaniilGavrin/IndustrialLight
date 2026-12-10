@@ -53,3 +53,5 @@ The existing creative probe remains compatible with saved worlds. Its block enti
 
 ## Transmission
 The industriallight:transmissive block tag includes clear and stained glass/panes (not opaque tinted glass). Direct visibility continues through tagged collision hits with per-cell linear RGB attenuation; the axis GI gather and GPU DDA apply the same filter. Color uses approximate block map color, clear glass defaults to white. Partial glass shapes are approximated as full transparent voxels in GI/GPU, while direct rays use real collision shapes. No refraction, Fresnel transmission or physically calibrated glass absorption yet. Fog is a visual approximation and skips glass cells. Unknown chunks remain opaque.
+
+Voxel DDA now has an actual GLSL readback smoke test shared with the runtime shader. Four rays test positive/negative traversal, colored glass filtering, wrapped volume addressing, unknown obstacles and a miss. If the test fails, trace mode falls back to light mode; geometry/debug and gameplay do not require DDA success. Compute remains optional.

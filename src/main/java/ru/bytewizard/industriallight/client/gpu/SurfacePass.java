@@ -29,7 +29,8 @@ public final class SurfacePass {
     private static final FieldVolume geometry=new FieldVolume(ru.bytewizard.industriallight.material.MaterialEncoding.UNKNOWN);
     private static int idleTicks;
     public static void quality(Quality next){quality=next;}
-    private static boolean needsGeometry(){return mode==Mode.TRACE||mode==Mode.GEOMETRY;}
+    private static Mode effectiveMode(){return mode==Mode.TRACE&&!GpuDiagnostics.traceReady()?Mode.LIGHT:mode;}
+    private static boolean needsGeometry(){return effectiveMode()==Mode.TRACE||mode==Mode.GEOMETRY;}
     private static Mode mode=Boolean.getBoolean("industriallight.disableSurface")?Mode.OFF:Mode.LIGHT;
     private static final FieldVolume volume=new FieldVolume();
     private static final PassTimer timer=new PassTimer();
@@ -86,7 +87,7 @@ public final class SurfacePass {
         long started=System.nanoTime();
         try{
             timer.begin();
-            try{detail=draw(event,w,h,target.frameBufferId,target.getColorTextureId(),target.getDepthTextureId())?"active":"no nearby light";}finally{timer.end();}
+            try{detail=draw(event,w,h,target.frameBufferId,target.getColorTextureId(),target.getDepthTextureId())?(effectiveMode()!=mode?"active (trace probe failed; LIGHT fallback)":"active"):"no nearby light";}finally{timer.end();}
             cpuMs=cpuMs==0?(System.nanoTime()-started)/1e6:cpuMs*0.95+(System.nanoTime()-started)/1e6*0.05;
         }catch(RuntimeException|LinkageError e){
             failed=true;detail="failed: "+e.getClass().getSimpleName();
@@ -134,7 +135,7 @@ public final class SurfacePass {
                 glUniform1i(loc("sceneColor"),0);glUniform1i(loc("sceneDepth"),1);glUniform1i(loc("field"),2);glUniform1i(loc("geometry"),3);
                 glUniformMatrix4fv(loc("inverseViewProjection"),false,inv.get(stack.mallocFloat(16)));
                 glUniform3f(loc("cameraLocal"),(float)(cam.x-volume.x*16.0),(float)(cam.y-volume.y*16.0),(float)(cam.z-volume.z*16.0));
-                glUniform2i(loc("extent"),w,h);glUniform3i(loc("volumeOffset"),volume.offsetX(),volume.offsetY(),volume.offsetZ());glUniform1i(loc("surfaceMode"),mode.ordinal());
+                glUniform2i(loc("extent"),w,h);glUniform3i(loc("volumeOffset"),volume.offsetX(),volume.offsetY(),volume.offsetZ());glUniform1i(loc("surfaceMode"),effectiveMode().ordinal());
                 glUniform1i(loc("rayCount"),quality.rays);glUniform1f(loc("rayRange"),quality.range);glUniform1i(loc("fogSteps"),quality.fog);
                 glDrawArrays(GL_TRIANGLES,0,3);
                 // No sampling a color/depth attachment of the current draw framebuffer.

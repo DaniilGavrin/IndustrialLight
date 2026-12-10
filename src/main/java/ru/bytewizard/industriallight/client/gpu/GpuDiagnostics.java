@@ -11,13 +11,14 @@ public final class GpuDiagnostics {
     private static final Logger LOG=LogUtils.getLogger();
     private static boolean requested=!Boolean.getBoolean("industriallight.skipGpuTest");
     private static String status="GPU test pending";
-    private static boolean fieldReady;
+    private static boolean fieldReady,traceReady;
+    public static boolean traceReady(){return traceReady;}
     public static boolean fieldReady(){return fieldReady;}
     private GpuDiagnostics(){}
     public static void request(){requested=true;}
     public static String status(){return status;}
     public static void runIfRequested(){
-        if(!requested)return;requested=false;fieldReady=false;
+        if(!requested)return;requested=false;fieldReady=false;traceReady=false;
         try{
             var caps=GL.getCapabilities();
             String vendor=glGetString(GL_VENDOR),renderer=glGetString(GL_RENDERER),version=glGetString(GL_VERSION),glsl=glGetString(GL_SHADING_LANGUAGE_VERSION);
@@ -32,7 +33,8 @@ public final class GpuDiagnostics {
             status=String.format(Locale.ROOT,"%s; GLSL 150 RGBA8=%s, RGBA16F=%s, R32UI 3D field=%s; %s",renderer,rgba8?"PASS":"FAIL",hdr?"PASS":"FAIL",hdr?(field?"PASS":"FAIL"):"SKIPPED",
                 field?"HDR field candidate":hdr?"HDR only; field alternative required":rgba8?"RGBA8 fallback":"vanilla lighting fallback");
             fieldReady=field;
-            status+="; Compute/SSBO="+ComputeProbe.run();
+            traceReady=field&&GpuSelfTest.testTrace();
+            status+="; Voxel DDA="+(field?(traceReady?"PASS":"FAIL"):"SKIPPED")+"; Compute/SSBO="+ComputeProbe.run();
             LOG.info("IndustrialLight GPU: {}",status);
             var player=net.minecraft.client.Minecraft.getInstance().player;
             if(player!=null)player.displayClientMessage(net.minecraft.network.chat.Component.literal("[Industrial Light] "+status),false);
