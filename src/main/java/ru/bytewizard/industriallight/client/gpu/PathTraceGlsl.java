@@ -56,13 +56,15 @@ final class PathTraceGlsl {
             float spec=clamp(max(f.r,max(f.g,f.b)),.08,.92);
             if(randomPath(rng)<spec){
                 vec3 ideal=reflect(-view,n);
-                vec3 spread=hemisphere(n,randomPath(rng),randomPath(rng));
+                float u=randomPath(rng);float v=randomPath(rng);
+                vec3 spread=hemisphere(n,u,v);
                 vec3 dir=normalize(mix(ideal,spread,m.rough*m.rough));
                 weight=min(f/spec,vec3(1.0));
                 if(dot(dir,geometric)<=.001){weight=vec3(0);return geometric;}
                 return dir;
             }
-            vec3 dir=hemisphere(n,randomPath(rng),randomPath(rng));
+            float u=randomPath(rng);float v=randomPath(rng);
+            vec3 dir=hemisphere(n,u,v);
             weight=min((vec3(1)-f)*m.albedo*(1.0-m.metal)*m.ao/(1.0-spec),vec3(1.0));
             if(dot(dir,geometric)<=.001){weight=vec3(0);return geometric;}
             return dir;

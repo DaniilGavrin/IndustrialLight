@@ -90,7 +90,13 @@ final class SurfaceShader {
                 float tint=0.78*smoothstep(0.0,0.48,peak);
                 linear*=mix(vec3(1),chroma,tint)*(vec3(1)+lighting.rgb*0.35);
             }
-            if(e>0.0)linear=mix(linear,max(linear*0.15,emitter),smoothstep(0.0,0.3,e)*0.85);
+            if(e>0.0){
+                // Preserve base fixture detail instead of replacing its entire face with a flat RGB value.
+                // This is a local emissive response, not full HDR scene tone mapping.
+                float detail=clamp(dot(base.rgb,vec3(.2126,.7152,.0722)),0.0,1.0);
+                vec3 emitted=emitter*(.45+.55*detail);
+                linear=mix(linear,max(linear*.15,emitted),smoothstep(0.0,.3,e)*.85);
+            }
             linear+=extra;
             result=vec4(toSrgb(linear),base.a);
         }

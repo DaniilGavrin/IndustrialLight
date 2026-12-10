@@ -78,19 +78,19 @@ public final class SurfacePass {
     public static void tick(){
         var mc=Minecraft.getInstance();
         if(world!=mc.level){release();scene.reset();scene.atlas.reset();world=mc.level;failed=false;traceFailed=false;pathFailed=false;idleTicks=0;}
-        SceneChanges.apply(scene,mc.level);
         if(mode==Mode.OFF||ClientField.size()==0){
+            SceneChanges.apply(scene,null);
             if(++idleTicks==100||mode==Mode.OFF){releaseBuffers();scene.reset();}
             return;
         }
         idleTicks=0;
         if(needsGeometry()&&!failed&&mc.level!=null&&mc.player!=null&&GpuDiagnostics.fieldReady()){
-            try{scene.tick(mc.level,BlockPos.containing(mc.gameRenderer.getMainCamera().getPosition()));if(tracingMode()&&pbrEnabled)scene.atlas.tick();}
+            try{SceneChanges.apply(scene,mc.level);scene.tick(mc.level,BlockPos.containing(mc.gameRenderer.getMainCamera().getPosition()));if(tracingMode()&&pbrEnabled)scene.atlas.tick();}
             catch(RuntimeException failure){
                 scene.reset();traceFailed=true;failed=true;detail="geometry capture failed";
                 LOG.warn("IndustrialLight geometry capture failed; vanilla fallback",failure);release();
             }
-        }else if(!needsGeometry()&&geometry.texture!=0){geometry.close();scene.reset();}
+        }else{SceneChanges.apply(scene,null);if(!needsGeometry()&&geometry.texture!=0){geometry.close();scene.reset();}}
     }
     public static void render(RenderLevelStageEvent event){
         var mc=Minecraft.getInstance();

@@ -53,7 +53,13 @@ final class SurfaceGeometryGlsl {
             bool edge=any(equal(pixel,ivec2(0)))||any(equal(pixel,extent-1));
             if(!edge&&length(dx)<limit&&length(dy)<limit){
                 vec3 n=normalFromDeltas(p,dx,dy);
-                if(max(abs(n.x),max(abs(n.y),abs(n.z)))>.985)return n;
+                if(max(abs(n.x),max(abs(n.y),abs(n.z)))>.985){
+                    // Reject snapped derivatives which disagree with the actual voxel plane.
+                    // This avoids selecting a neighbouring block on silhouette/edge pixels.
+                    vec3 surface=p+cameraLocal;
+                    float planeError=abs(dot(surface-round(surface),n));
+                    if(!geometryReady||planeError<.018)return n;
+                }
             }
             return verifiedNormal(p,normalAt(pixel,d,p),geometryReady);
         }
