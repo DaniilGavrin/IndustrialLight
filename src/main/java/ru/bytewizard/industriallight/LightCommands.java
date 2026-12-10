@@ -19,7 +19,11 @@ final class LightCommands {
     private static final SimpleCommandExceptionType BAD_COLOR=new SimpleCommandExceptionType(Component.literal("Use six hexadecimal RGB digits, e.g. FF4400"));
     private static ProbeLampEntity lamp(CommandContext<CommandSourceStack> c)throws CommandSyntaxException{
         var pos=BlockPosArgument.getLoadedBlockPos(c,"pos");
-        if(c.getSource().getLevel().getBlockEntity(pos) instanceof ProbeLampEntity entity)return entity;
+        var level=c.getSource().getLevel();var state=level.getBlockState(pos);
+        if(state.is(IndustrialLight.PROBE.get())){
+            BlockPos head=ProbeLamp.head(pos,state);
+            if(level.hasChunkAt(head)&&level.getBlockEntity(head) instanceof ProbeLampEntity entity)return entity;
+        }
         throw NO_LAMP.create();
     }
     private static int info(CommandContext<CommandSourceStack> c,ProbeLampEntity entity){

@@ -1,5 +1,5 @@
 {
   "itemGroup.industriallight": "Industrial Light",
-  "block.industriallight.probe_lamp": "Тестовый светильник",
-  "message.industriallight.power": "Мощность тестового светильника: %s / 15"
+  "block.industriallight.probe_lamp": "Линейный промышленный светильник",
+  "message.industriallight.power": "Мощность светильника: %s / 15"
 }

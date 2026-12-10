@@ -1,52 +1,64 @@
 {
   "variants": {
-    "power=0": {
+    "facing=east,linked=false,tail=false": {
       "model": "industriallight:block/probe_lamp"
     },
-    "power=1": {
+    "facing=east,linked=false,tail=true": {
       "model": "industriallight:block/probe_lamp"
     },
-    "power=2": {
-      "model": "industriallight:block/probe_lamp"
+    "facing=east,linked=true,tail=false": {
+      "model": "industriallight:block/probe_lamp_head"
     },
-    "power=3": {
-      "model": "industriallight:block/probe_lamp"
+    "facing=east,linked=true,tail=true": {
+      "model": "industriallight:block/probe_lamp_tail"
     },
-    "power=4": {
-      "model": "industriallight:block/probe_lamp"
+    "facing=south,linked=false,tail=false": {
+      "model": "industriallight:block/probe_lamp",
+      "y": 90
     },
-    "power=5": {
-      "model": "industriallight:block/probe_lamp"
+    "facing=south,linked=false,tail=true": {
+      "model": "industriallight:block/probe_lamp",
+      "y": 90
     },
-    "power=6": {
-      "model": "industriallight:block/probe_lamp"
+    "facing=south,linked=true,tail=false": {
+      "model": "industriallight:block/probe_lamp_head",
+      "y": 90
     },
-    "power=7": {
-      "model": "industriallight:block/probe_lamp"
+    "facing=south,linked=true,tail=true": {
+      "model": "industriallight:block/probe_lamp_tail",
+      "y": 90
     },
-    "power=8": {
-      "model": "industriallight:block/probe_lamp"
+    "facing=west,linked=false,tail=false": {
+      "model": "industriallight:block/probe_lamp",
+      "y": 180
     },
-    "power=9": {
-      "model": "industriallight:block/probe_lamp"
+    "facing=west,linked=false,tail=true": {
+      "model": "industriallight:block/probe_lamp",
+      "y": 180
     },
-    "power=10": {
-      "model": "industriallight:block/probe_lamp"
+    "facing=west,linked=true,tail=false": {
+      "model": "industriallight:block/probe_lamp_head",
+      "y": 180
     },
-    "power=11": {
-      "model": "industriallight:block/probe_lamp"
+    "facing=west,linked=true,tail=true": {
+      "model": "industriallight:block/probe_lamp_tail",
+      "y": 180
     },
-    "power=12": {
-      "model": "industriallight:block/probe_lamp"
+    "facing=north,linked=false,tail=false": {
+      "model": "industriallight:block/probe_lamp",
+      "y": 270
     },
-    "power=13": {
-      "model": "industriallight:block/probe_lamp"
+    "facing=north,linked=false,tail=true": {
+      "model": "industriallight:block/probe_lamp",
+      "y": 270
     },
-    "power=14": {
-      "model": "industriallight:block/probe_lamp"
+    "facing=north,linked=true,tail=false": {
+      "model": "industriallight:block/probe_lamp_head",
+      "y": 270
     },
-    "power=15": {
-      "model": "industriallight:block/probe_lamp"
+    "facing=north,linked=true,tail=true": {
+      "model": "industriallight:block/probe_lamp_tail",
+      "y": 270
     }
   }
 }

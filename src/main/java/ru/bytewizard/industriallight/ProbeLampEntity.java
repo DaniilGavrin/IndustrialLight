@@ -9,8 +9,17 @@ import net.minecraft.world.level.block.state.BlockState;
 import ru.bytewizard.industriallight.light.*;
 
 public final class ProbeLampEntity extends BlockEntity {
-    private int color=0xffffff,range=16,beam=168;
+    private int color=0xffffff,range=16,beam=120;
+    private int visualRgb;
     public ProbeLampEntity(BlockPos pos,BlockState state){super(IndustrialLight.PROBE_BE.get(),pos,state);}
+    public int visualRgb(){return visualRgb;}
+    public void visual(ServerLevel server,LampSpec effective){
+        int rgb=LightMath.pack(effective.power()/15.0,effective.linearColor())&0xffffff;
+        if(visualRgb==rgb)return;
+        visualRgb=rgb;setChanged();server.sendBlockUpdated(worldPosition,getBlockState(),getBlockState(),2);
+    }
+    @Override public CompoundTag getUpdateTag(HolderLookup.Provider registries){return saveWithoutMetadata(registries);}
+    @Override public net.minecraft.network.protocol.game.ClientboundBlockEntityDataPacket getUpdatePacket(){return net.minecraft.network.protocol.game.ClientboundBlockEntityDataPacket.create(this);}
     public LampSpec spec(){return new LampSpec(getBlockState().getValue(ProbeLamp.POWER),color,range,beam);}
     public void configure(int color,int range,int beam){
         if(!(getLevel() instanceof ServerLevel server))return;
@@ -18,22 +27,33 @@ public final class ProbeLampEntity extends BlockEntity {
         this.color=s.color();this.range=s.range();this.beam=s.beam();
         setChanged();WorldLights.observe(server,getBlockPos(),s);
     }
-    public void refresh(ServerLevel server,int power){WorldLights.observe(server,getBlockPos(),new LampSpec(power,color,range,beam));}
+    public void refresh(ServerLevel server,int power){if(ProbeLamp.tail(getBlockState()))return;WorldLights.observe(server,getBlockPos(),new LampSpec(power,color,range,beam));}
     @Override public void onLoad(){
         super.onLoad();
-        if(getLevel() instanceof ServerLevel server)WorldLights.observe(server,getBlockPos(),spec());
+        if(getLevel() instanceof ServerLevel server&&!ProbeLamp.tail(getBlockState()))WorldLights.observe(server,getBlockPos(),spec());
     }
     public static void tick(Level level,BlockPos pos,BlockState state,ProbeLampEntity entity){
-        if(level instanceof ServerLevel server)entity.refresh(server,state.getValue(ProbeLamp.POWER));
+        if(level instanceof ServerLevel server){
+            if(state.getValue(ProbeLamp.LINKED)){
+                BlockPos other=ProbeLamp.partner(pos,state);
+                if(level.hasChunkAt(other)&&!ProbeLamp.matched(state,level.getBlockState(other))){
+                    if(ProbeLamp.tail(state)){level.removeBlock(pos,false);return;}
+                    level.setBlockAndUpdate(pos,state.setValue(ProbeLamp.LINKED,false));
+                }
+            }
+            entity.refresh(server,state.getValue(ProbeLamp.POWER));
+        }
     }
     @Override protected void loadAdditional(CompoundTag tag,HolderLookup.Provider registries){
         super.loadAdditional(tag,registries);
         var s=new LampSpec(15,tag.contains("Color")?tag.getInt("Color"):0xffffff,
-            tag.contains("Range")?tag.getInt("Range"):16,tag.contains("Beam")?tag.getInt("Beam"):168);
+            tag.contains("Range")?tag.getInt("Range"):16,tag.contains("Beam")?tag.getInt("Beam"):120);
         color=s.color();range=s.range();beam=s.beam();
+        visualRgb=tag.getInt("VisualRGB")&0xffffff;
+        if(getLevel()!=null&&getLevel().isClientSide)FixtureChanges.mark(getBlockPos());
     }
     @Override protected void saveAdditional(CompoundTag tag,HolderLookup.Provider registries){
         super.saveAdditional(tag,registries);
-        tag.putInt("Color",color);tag.putInt("Range",range);tag.putInt("Beam",beam);
+        tag.putInt("Color",color);tag.putInt("Range",range);tag.putInt("Beam",beam);tag.putInt("VisualRGB",visualRgb);
     }
 }

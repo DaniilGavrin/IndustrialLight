@@ -13,7 +13,7 @@ public final class SceneChanges {
     static void apply(VoxelScene scene,net.minecraft.client.multiplayer.ClientLevel level){
         Set<BlockPos> blocks;Set<Long> chunks;boolean reset;
         synchronized(SceneChanges.class){
-            blocks=new HashSet<>(BLOCKS);chunks=new HashSet<>(CHUNKS);reset=overflow;
+            blocks=new HashSet<>(BLOCKS);blocks.addAll(ru.bytewizard.industriallight.FixtureChanges.take());chunks=new HashSet<>(CHUNKS);reset=overflow;
             BLOCKS.clear();CHUNKS.clear();overflow=false;
         }
         if(reset){scene.reset();return;}

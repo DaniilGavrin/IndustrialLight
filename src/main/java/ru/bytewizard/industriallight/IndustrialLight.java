@@ -22,7 +22,7 @@ public final class IndustrialLight {
     public static final DeferredRegister<BlockEntityType<?>> ENTITIES=DeferredRegister.create(Registries.BLOCK_ENTITY_TYPE,MODID);
     public static final DeferredRegister<CreativeModeTab> TABS=DeferredRegister.create(Registries.CREATIVE_MODE_TAB,MODID);
     public static final DeferredBlock<ProbeLamp> PROBE=BLOCKS.register("probe_lamp",()->new ProbeLamp(
-        BlockBehaviour.Properties.of().mapColor(MapColor.METAL).strength(2).noOcclusion().lightLevel(s->0)));
+        BlockBehaviour.Properties.of().mapColor(MapColor.METAL).strength(2).pushReaction(net.minecraft.world.level.material.PushReaction.BLOCK).noOcclusion().lightLevel(s->0)));
     public static final DeferredItem<BlockItem> PROBE_ITEM=ITEMS.registerSimpleBlockItem("probe_lamp",PROBE);
     public static final DeferredHolder<BlockEntityType<?>,BlockEntityType<ProbeLampEntity>> PROBE_BE=ENTITIES.register("probe_lamp",
         ()->BlockEntityType.Builder.of(ProbeLampEntity::new,PROBE.get()).build(null));
