@@ -21,6 +21,7 @@ public final class SurfacePass {
     public enum Mode { OFF, LIGHT, DEBUG }
     private static Mode mode=Boolean.getBoolean("industriallight.disableSurface")?Mode.OFF:Mode.LIGHT;
     private static final FieldVolume volume=new FieldVolume();
+    private static final PassTimer timer=new PassTimer();
     private static int program,vao,fbo,color,width,height;
     private static Object world;
     private static boolean failed;
@@ -93,17 +94,19 @@ public final class SurfacePass {
     private SurfacePass(){}
     public static void mode(Mode next){mode=next;failed=false;detail="mode "+next;}
     public static String status(){
-        return String.format(java.util.Locale.ROOT,"Surface=%s (%s), GPU sections=%d, uploads=%d, allocated=%.2f MiB (field + HDR color), CPU submit=%.3f ms",
-            mode,detail,volume.sections(),volume.uploads,((volume.texture!=0?FieldVolume.BYTES:0)+(long)width*height*8)/1048576.0,cpuMs);
+        return String.format(java.util.Locale.ROOT,"Surface=%s (%s), GPU sections=%d, uploads=%d, allocated=%.2f MiB (field + HDR color), CPU submit=%.3f ms, GPU elapsed=%s",
+            mode,detail,volume.sections(),volume.uploads,((volume.texture!=0?FieldVolume.BYTES:0)+(long)width*height*8)/1048576.0,cpuMs,timer.status());
     }
     public static void tick(){
         var mc=Minecraft.getInstance();
         if(world!=mc.level){release();world=mc.level;failed=false;}
-        if(mode==Mode.OFF&&program!=0)release();
+        if((mode==Mode.OFF||ClientField.size()==0)&&(program!=0||volume.texture!=0))release();
     }
     public static void render(RenderLevelStageEvent event){
         var mc=Minecraft.getInstance();
-        if(mode==Mode.OFF||failed||!GpuDiagnostics.fieldReady()||mc.level==null||ClientField.size()==0)return;
+        if(mode==Mode.OFF||failed)return;
+        if(!GpuDiagnostics.fieldReady()){detail="GPU field probe unavailable";return;}
+        if(mc.level==null||ClientField.size()==0){detail="no light sections";return;}
         // An external shader pipeline owns its own depth/color targets. Do not write to it.
         if(Minecraft.useShaderTransparency()||ModList.get().isLoaded("iris")||ModList.get().isLoaded("oculus")){
             detail="external/fabulous pipeline: vanilla fallback";return;
@@ -118,7 +121,8 @@ public final class SurfacePass {
         }
         long started=System.nanoTime();
         try{
-            draw(event,w,h,target.frameBufferId,target.getColorTextureId(),target.getDepthTextureId());
+            timer.begin();
+            try{draw(event,w,h,target.frameBufferId,target.getColorTextureId(),target.getDepthTextureId());}finally{timer.end();}
             detail="active";cpuMs=cpuMs==0?(System.nanoTime()-started)/1e6:cpuMs*0.95+(System.nanoTime()-started)/1e6*0.05;
         }catch(RuntimeException|LinkageError e){
             failed=true;detail="failed: "+e.getClass().getSimpleName();
@@ -216,7 +220,7 @@ public final class SurfacePass {
     }
     private static void deleteTarget(){if(fbo!=0)glDeleteFramebuffers(fbo);if(color!=0)glDeleteTextures(color);fbo=color=width=height=0;}
     private static void release(){
-        deleteTarget();volume.close();
+        deleteTarget();volume.close();timer.close();
         if(vao!=0)glDeleteVertexArrays(vao);if(program!=0)glDeleteProgram(program);
         vao=program=0;cpuMs=0;
     }
