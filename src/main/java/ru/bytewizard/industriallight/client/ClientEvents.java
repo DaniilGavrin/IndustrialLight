@@ -47,6 +47,16 @@ public final class ClientEvents {
                 .then(Commands.literal("medium").executes(c->{SurfacePass.quality(SurfacePass.Quality.MEDIUM);return 1;}))
                 .then(Commands.literal("high").executes(c->{SurfacePass.quality(SurfacePass.Quality.HIGH);return 1;}))
                 .then(Commands.literal("ultra").executes(c->{SurfacePass.quality(SurfacePass.Quality.ULTRA);return 1;})))
+            .then(Commands.literal("fog")
+                .then(Commands.literal("on").executes(c->{SurfacePass.fog(true);return 1;}))
+                .then(Commands.literal("off").executes(c->{SurfacePass.fog(false);return 1;}))
+                .then(Commands.literal("density").then(Commands.argument("value",com.mojang.brigadier.arguments.FloatArgumentType.floatArg(0,0.02f)).executes(c->{SurfacePass.density(com.mojang.brigadier.arguments.FloatArgumentType.getFloat(c,"value"));return 1;}))))
+            .then(Commands.literal("bloom")
+                .then(Commands.literal("on").executes(c->{SurfacePass.bloom(true);return 1;}))
+                .then(Commands.literal("off").executes(c->{SurfacePass.bloom(false);return 1;})))
+            .then(Commands.literal("temporal")
+                .then(Commands.literal("on").executes(c->{SurfacePass.temporal(true);return 1;}))
+                .then(Commands.literal("off").executes(c->{SurfacePass.temporal(false);return 1;})))
             .then(Commands.literal("gpu").executes(c->{
                 GpuDiagnostics.request();
                 c.getSource().sendSuccess(()->Component.literal("GPU self-test requested; see latest.log or /industriallightclient status"),false);return 1;
