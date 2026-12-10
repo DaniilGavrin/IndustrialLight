@@ -18,7 +18,18 @@ import static org.lwjgl.opengl.GL32C.*;
  */
 public final class SurfacePass {
     private static final Logger LOG=LogUtils.getLogger();
-    public enum Mode { OFF, LIGHT, DEBUG }
+    public enum Mode { OFF, LIGHT, DEBUG, TRACE, GEOMETRY, NORMALS }
+    public enum Quality {
+        LOW(0,6,0),MEDIUM(1,8,0),HIGH(2,12,6),ULTRA(4,16,12);
+        final int rays,fog;final float range;
+        Quality(int rays,float range,int fog){this.rays=rays;this.range=range;this.fog=fog;}
+    }
+    private static Quality quality=Quality.MEDIUM;
+    private static final VoxelScene scene=new VoxelScene();
+    private static final FieldVolume geometry=new FieldVolume(ru.bytewizard.industriallight.material.MaterialEncoding.UNKNOWN);
+    private static int idleTicks;
+    public static void quality(Quality next){quality=next;}
+    private static boolean needsGeometry(){return mode==Mode.TRACE||mode==Mode.GEOMETRY;}
     private static Mode mode=Boolean.getBoolean("industriallight.disableSurface")?Mode.OFF:Mode.LIGHT;
     private static final FieldVolume volume=new FieldVolume();
     private static final PassTimer timer=new PassTimer();
@@ -36,71 +47,24 @@ public final class SurfacePass {
             gl_Position=vec4(p*2.0-1.0,0.0,1.0);
         }
         """;
-    private static final String FRAGMENT="""
-        #version 150
-        uniform sampler2D sceneColor;
-        uniform sampler2D sceneDepth;
-        uniform usampler3D field;
-        uniform mat4 inverseViewProjection;
-        uniform vec3 cameraLocal;
-        uniform ivec2 extent;
-        uniform int debugMode;
-        out vec4 result;
-
-        vec3 positionAt(ivec2 pixel,float d) {
-            vec2 uv=(vec2(pixel)+0.5)/vec2(extent);
-            vec4 p=inverseViewProjection*vec4(uv*2.0-1.0,d*2.0-1.0,1.0);
-            return p.xyz/p.w;
-        }
-        vec4 sampleField(vec3 p) {
-            ivec3 cell=ivec3(floor(p));
-            if(any(lessThan(cell,ivec3(0)))||any(greaterThanEqual(cell,ivec3(80))))return vec4(0.0);
-            uint v=texelFetch(field,cell.xzy,0).r;
-            return vec4(float((v>>16u)&255u)/255.0,float((v>>8u)&255u)/255.0,
-                        float(v&255u)/255.0,float(v>>24u)/15.0);
-        }
-        void main() {
-            ivec2 pixel=ivec2(gl_FragCoord.xy);
-            vec4 base=texelFetch(sceneColor,pixel,0);
-            float d=texelFetch(sceneDepth,pixel,0).r;
-            vec3 p=positionAt(pixel,min(d,0.999999));
-            vec3 dx=dFdx(p),dy=dFdy(p);
-            result=base;
-            if(d>=0.999999||any(isnan(p))||any(isinf(p)))return;
-            if(length(p)>72.0)return;
-            vec3 normal=cross(dx,dy);
-            float n2=dot(normal,normal);
-            if(n2<1e-10||n2>100.0||any(isnan(normal))||any(isinf(normal)))return;
-            normal*=inversesqrt(n2);
-            if(dot(normal,-p)<0.0)normal=-normal;
-            // Sample the air just in front of the visible face, not the solid block.
-            vec4 lighting=sampleField(p+cameraLocal+normal*0.08);
-            vec4 farther=sampleField(p+cameraLocal+normal*0.35);
-            if(farther.a>lighting.a)lighting=farther;
-            if(lighting.a<=0.0)return;
-            if(debugMode!=0){
-                result=vec4(mix(base.rgb,vec3(lighting.a,0.22+0.65*lighting.a,0.05),0.72),base.a);
-                return;
-            }
-            // First integration pass: gentle linear-space surface response.
-            // Vanilla already contains the scalar light: avoid adding a second full direct term.
-            // Not a physically based relighting, BRDF or GI yet.
-            vec3 linear=pow(max(base.rgb,vec3(0.0)),vec3(2.2));
-            vec3 gain=vec3(1.0)+lighting.rgb*0.35;
-            vec3 enhanced=pow(clamp(linear*gain,0.0,1.0),vec3(1.0/2.2));
-            result=vec4(enhanced,base.a);
-        }
-        """;
     private SurfacePass(){}
-    public static void mode(Mode next){mode=next;failed=false;detail="mode "+next;}
+    public static void mode(Mode next){mode=next;failed=false;detail="mode "+next;idleTicks=0;}
     public static String status(){
-        return String.format(java.util.Locale.ROOT,"Surface=%s (%s), GPU sections=%d, uploads=%d, allocated=%.2f MiB (field + HDR color), CPU submit=%.3f ms, GPU elapsed=%s",
-            mode,detail,volume.sections(),volume.uploads,((volume.texture!=0?FieldVolume.BYTES:0)+(long)width*height*8)/1048576.0,cpuMs,timer.status());
+        return String.format(java.util.Locale.ROOT,"Surface=%s/%s (%s), GPU light=%d, voxel sections=%d/%d, scans=%d, uploads=%d/%d, allocated=%.2f MiB, CPU submit=%.3f ms, GPU elapsed=%s",
+            mode,quality,detail,volume.sections(),geometry.sections(),scene.size(),scene.scans(),volume.uploads,geometry.uploads,((volume.texture!=0?FieldVolume.BYTES:0)+(geometry.texture!=0?FieldVolume.BYTES:0)+(long)width*height*8)/1048576.0,cpuMs,timer.status());
     }
     public static void tick(){
         var mc=Minecraft.getInstance();
-        if(world!=mc.level){release();world=mc.level;failed=false;}
-        if((mode==Mode.OFF||ClientField.size()==0)&&(program!=0||volume.texture!=0))release();
+        if(world!=mc.level){release();scene.reset();world=mc.level;failed=false;idleTicks=0;}
+        SceneChanges.apply(scene);
+        if(mode==Mode.OFF||ClientField.size()==0){
+            if(++idleTicks==100||mode==Mode.OFF){releaseBuffers();scene.reset();}
+            return;
+        }
+        idleTicks=0;
+        if(needsGeometry()&&!failed&&mc.level!=null&&mc.player!=null&&GpuDiagnostics.fieldReady()){
+            scene.tick(mc.level,BlockPos.containing(mc.gameRenderer.getMainCamera().getPosition()));
+        }else if(!needsGeometry()&&geometry.texture!=0){geometry.close();scene.reset();}
     }
     public static void render(RenderLevelStageEvent event){
         var mc=Minecraft.getInstance();
@@ -122,15 +86,15 @@ public final class SurfacePass {
         long started=System.nanoTime();
         try{
             timer.begin();
-            try{draw(event,w,h,target.frameBufferId,target.getColorTextureId(),target.getDepthTextureId());}finally{timer.end();}
-            detail="active";cpuMs=cpuMs==0?(System.nanoTime()-started)/1e6:cpuMs*0.95+(System.nanoTime()-started)/1e6*0.05;
+            try{detail=draw(event,w,h,target.frameBufferId,target.getColorTextureId(),target.getDepthTextureId())?"active":"no nearby light";}finally{timer.end();}
+            cpuMs=cpuMs==0?(System.nanoTime()-started)/1e6:cpuMs*0.95+(System.nanoTime()-started)/1e6*0.05;
         }catch(RuntimeException|LinkageError e){
             failed=true;detail="failed: "+e.getClass().getSimpleName();
             LOG.warn("IndustrialLight surface pass disabled; vanilla lighting retained",e);
             release();
         }
     }
-    private static void draw(RenderLevelStageEvent e,int w,int h,int main,int scene,int depth){
+    private static boolean draw(RenderLevelStageEvent e,int w,int h,int main,int scene,int depth){
         var cam=e.getCamera().getPosition();
         BlockPos at=BlockPos.containing(cam);
         Matrix4f inv=new Matrix4f(e.getProjectionMatrix()).mul(e.getModelViewMatrix()).invert();
@@ -141,8 +105,8 @@ public final class SurfacePass {
             int oldProgram=glGetInteger(GL_CURRENT_PROGRAM),oldVao=glGetInteger(GL_VERTEX_ARRAY_BINDING);
             int active=glGetInteger(GL_ACTIVE_TEXTURE),unpack=glGetInteger(GL_PIXEL_UNPACK_BUFFER_BINDING);
             boolean samplerObjects=GL.getCapabilities().OpenGL33||GL.getCapabilities().GL_ARB_sampler_objects;
-            int[] tex2d=new int[3],tex3d=new int[3],samplers=new int[3];
-            for(int i=0;i<3;i++){glActiveTexture(GL_TEXTURE0+i);tex2d[i]=glGetInteger(GL_TEXTURE_BINDING_2D);tex3d[i]=glGetInteger(GL_TEXTURE_BINDING_3D);if(samplerObjects)samplers[i]=glGetInteger(org.lwjgl.opengl.GL33C.GL_SAMPLER_BINDING);}
+            int[] tex2d=new int[4],tex3d=new int[4],samplers=new int[4];
+            for(int i=0;i<4;i++){glActiveTexture(GL_TEXTURE0+i);tex2d[i]=glGetInteger(GL_TEXTURE_BINDING_2D);tex3d[i]=glGetInteger(GL_TEXTURE_BINDING_3D);if(samplerObjects)samplers[i]=glGetInteger(org.lwjgl.opengl.GL33C.GL_SAMPLER_BINDING);}
             var viewport=stack.mallocInt(4);var polygon=stack.mallocInt(2);var mask=stack.malloc(4);
             glGetIntegerv(GL_VIEWPORT,viewport);glGetIntegerv(GL_POLYGON_MODE,polygon);glGetBooleani_v(GL_COLOR_WRITEMASK,0,mask);
             boolean blend=glIsEnabledi(GL_BLEND,0);boolean[] enabled=new boolean[CAPS.length];
@@ -150,31 +114,38 @@ public final class SurfacePass {
             try{
                 glActiveTexture(GL_TEXTURE2);
                 volume.update(at.getX()>>4,at.getY()>>4,at.getZ()>>4,ClientField.snapshot());
-                if(volume.sections()==0)return;
+                if(volume.sections()==0)return false;
+                if(needsGeometry()){
+                    glActiveTexture(GL_TEXTURE3);
+                    geometry.update(at.getX()>>4,at.getY()>>4,at.getZ()>>4,scene.snapshot());
+                }
                 ensureProgram();
                 glActiveTexture(GL_TEXTURE0);glBindBuffer(GL_PIXEL_UNPACK_BUFFER,0);
                 ensureTarget(w,h);
                 for(int cap:CAPS)glDisable(cap);
                 glDisablei(GL_BLEND,0);glColorMaski(0,true,true,true,true);glPolygonMode(GL_FRONT_AND_BACK,GL_FILL);
-                for(int i=0;i<3;i++)if(samplerObjects)org.lwjgl.opengl.GL33C.glBindSampler(i,0);
+                for(int i=0;i<4;i++)if(samplerObjects)org.lwjgl.opengl.GL33C.glBindSampler(i,0);
                 glBindFramebuffer(GL_FRAMEBUFFER,fbo);glViewport(0,0,w,h);
                 glUseProgram(program);glBindVertexArray(vao);
                 glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,scene);
                 glActiveTexture(GL_TEXTURE1);glBindTexture(GL_TEXTURE_2D,depth);
                 glActiveTexture(GL_TEXTURE2);glBindTexture(GL_TEXTURE_3D,volume.texture);
-                glUniform1i(loc("sceneColor"),0);glUniform1i(loc("sceneDepth"),1);glUniform1i(loc("field"),2);
+                glActiveTexture(GL_TEXTURE3);glBindTexture(GL_TEXTURE_3D,needsGeometry()?geometry.texture:volume.texture);
+                glUniform1i(loc("sceneColor"),0);glUniform1i(loc("sceneDepth"),1);glUniform1i(loc("field"),2);glUniform1i(loc("geometry"),3);
                 glUniformMatrix4fv(loc("inverseViewProjection"),false,inv.get(stack.mallocFloat(16)));
                 glUniform3f(loc("cameraLocal"),(float)(cam.x-volume.x*16.0),(float)(cam.y-volume.y*16.0),(float)(cam.z-volume.z*16.0));
-                glUniform2i(loc("extent"),w,h);glUniform1i(loc("debugMode"),mode==Mode.DEBUG?1:0);
+                glUniform2i(loc("extent"),w,h);glUniform1i(loc("surfaceMode"),mode.ordinal());
+                glUniform1i(loc("rayCount"),quality.rays);glUniform1f(loc("rayRange"),quality.range);glUniform1i(loc("fogSteps"),quality.fog);
                 glDrawArrays(GL_TRIANGLES,0,3);
                 // No sampling a color/depth attachment of the current draw framebuffer.
                 glBindFramebuffer(GL_READ_FRAMEBUFFER,fbo);glBindFramebuffer(GL_DRAW_FRAMEBUFFER,main);
                 glBlitFramebuffer(0,0,w,h,0,0,w,h,GL_COLOR_BUFFER_BIT,GL_NEAREST);
+                return true;
             }finally{
                 glUseProgram(oldProgram);glBindVertexArray(oldVao);
                 glBindFramebuffer(GL_DRAW_FRAMEBUFFER,draw);glBindFramebuffer(GL_READ_FRAMEBUFFER,read);
                 glBindBuffer(GL_PIXEL_UNPACK_BUFFER,unpack);
-                for(int i=0;i<3;i++){glActiveTexture(GL_TEXTURE0+i);glBindTexture(GL_TEXTURE_2D,tex2d[i]);glBindTexture(GL_TEXTURE_3D,tex3d[i]);if(samplerObjects)org.lwjgl.opengl.GL33C.glBindSampler(i,samplers[i]);}
+                for(int i=0;i<4;i++){glActiveTexture(GL_TEXTURE0+i);glBindTexture(GL_TEXTURE_2D,tex2d[i]);glBindTexture(GL_TEXTURE_3D,tex3d[i]);if(samplerObjects)org.lwjgl.opengl.GL33C.glBindSampler(i,samplers[i]);}
                 glActiveTexture(active);glViewport(viewport.get(0),viewport.get(1),viewport.get(2),viewport.get(3));
                 glPolygonMode(GL_FRONT_AND_BACK,polygon.get(0));glColorMaski(0,mask.get(0)!=0,mask.get(1)!=0,mask.get(2)!=0,mask.get(3)!=0);
                 if(blend)glEnablei(GL_BLEND,0);else glDisablei(GL_BLEND,0);
@@ -195,7 +166,7 @@ public final class SurfacePass {
         if(program!=0)return;
         int v=0,f=0;
         try{
-            v=compile(GL_VERTEX_SHADER,VERTEX);f=compile(GL_FRAGMENT_SHADER,FRAGMENT);
+            v=compile(GL_VERTEX_SHADER,VERTEX);f=compile(GL_FRAGMENT_SHADER,SurfaceShader.FRAGMENT);
             program=glCreateProgram();glAttachShader(program,v);glAttachShader(program,f);
             glBindFragDataLocation(program,0,"result");glLinkProgram(program);
             if(glGetProgrami(program,GL_LINK_STATUS)==GL_FALSE)throw new IllegalStateException(glGetProgramInfoLog(program));
@@ -219,8 +190,11 @@ public final class SurfacePass {
         LOG.info("IndustrialLight surface target: {}x{}, RGBA16F; light volume={} bytes",w,h,FieldVolume.BYTES);
     }
     private static void deleteTarget(){if(fbo!=0)glDeleteFramebuffers(fbo);if(color!=0)glDeleteTextures(color);fbo=color=width=height=0;}
+    private static void releaseBuffers(){
+        deleteTarget();volume.close();geometry.close();timer.close();cpuMs=0;
+    }
     private static void release(){
-        deleteTarget();volume.close();timer.close();
+        releaseBuffers();
         if(vao!=0)glDeleteVertexArrays(vao);if(program!=0)glDeleteProgram(program);
         vao=program=0;cpuMs=0;
     }

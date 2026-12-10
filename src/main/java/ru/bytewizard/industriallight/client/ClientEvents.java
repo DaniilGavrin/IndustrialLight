@@ -38,7 +38,15 @@ public final class ClientEvents {
             .then(Commands.literal("surface")
                 .then(Commands.literal("off").executes(c->{SurfacePass.mode(SurfacePass.Mode.OFF);return 1;}))
                 .then(Commands.literal("light").executes(c->{SurfacePass.mode(SurfacePass.Mode.LIGHT);return 1;}))
-                .then(Commands.literal("debug").executes(c->{SurfacePass.mode(SurfacePass.Mode.DEBUG);return 1;})))
+                .then(Commands.literal("debug").executes(c->{SurfacePass.mode(SurfacePass.Mode.DEBUG);return 1;}))
+                .then(Commands.literal("trace").executes(c->{SurfacePass.mode(SurfacePass.Mode.TRACE);return 1;}))
+                .then(Commands.literal("geometry").executes(c->{SurfacePass.mode(SurfacePass.Mode.GEOMETRY);return 1;}))
+                .then(Commands.literal("normals").executes(c->{SurfacePass.mode(SurfacePass.Mode.NORMALS);return 1;})))
+            .then(Commands.literal("quality")
+                .then(Commands.literal("low").executes(c->{SurfacePass.quality(SurfacePass.Quality.LOW);return 1;}))
+                .then(Commands.literal("medium").executes(c->{SurfacePass.quality(SurfacePass.Quality.MEDIUM);return 1;}))
+                .then(Commands.literal("high").executes(c->{SurfacePass.quality(SurfacePass.Quality.HIGH);return 1;}))
+                .then(Commands.literal("ultra").executes(c->{SurfacePass.quality(SurfacePass.Quality.ULTRA);return 1;})))
             .then(Commands.literal("gpu").executes(c->{
                 GpuDiagnostics.request();
                 c.getSource().sendSuccess(()->Component.literal("GPU self-test requested; see latest.log or /industriallightclient status"),false);return 1;
