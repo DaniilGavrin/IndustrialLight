@@ -85,17 +85,17 @@ final class PathTraceGlsl {
             }
             return vec3(0);
         }
-        vec3 pathEstimate(vec3 origin,vec3 normal,vec3 view,Pbr material,vec4 light,ivec2 pixel,int frame){
+        vec3 pathEstimate(vec3 origin,vec3 normal,vec3 view,Pbr material,vec4 light,ivec2 pixel,int frame,int samples){
             vec3 sum=vec3(0);
             uint seed=(uint(pixel.x)+1u)*1973u+(uint(pixel.y)+1u)*9277u+(uint(frame)+1u)*26699u;
             seed|=1u;
             for(int i=0;i<4;i++){
-                if(i>=rayCount)break;
+                if(i>=samples)break;
                 uint s=seed+uint(i)*104729u;
                 sum+=cachedPath(origin,normal,view,material,s);
             }
             // Conservative local energy envelope: visual secondary detail is not new gameplay light.
-            return min(sum/max(float(rayCount),1.0),vec3(light.a))*0.30;
+            return min(sum/max(float(samples),1.0),vec3(light.a))*0.30;
         }
         #endif
         """;

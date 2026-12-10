@@ -25,6 +25,11 @@ final class EffectsShader {
         out vec4 result;
         out vec4 emission;
         out vec4 normalData;
+        #if IL_PATH
+        uniform sampler2D pathHistory;
+        uniform int adaptiveSampling;
+        out vec4 pathData;
+        #endif
         """+VoxelTraceGlsl.FUNCTIONS+SurfaceGeometryGlsl.FUNCTIONS+PbrGlsl.FUNCTIONS+PathTraceGlsl.FUNCTIONS+"""
         float hash(vec2 p){return fract(sin(dot(p,vec2(12.9898,78.233)))*43758.5453);}
         vec3 reflected(vec3 origin,vec3 n,vec3 view,Pbr material,vec4 light,float seed){
@@ -64,24 +69,61 @@ final class EffectsShader {
             // Conservative weak scattering, not white additive fog across the whole room.
             return min(sum*0.28,vec3(.018));
         }
-        vec3 temporal(vec3 current,vec3 p,float distance,vec3 n,float sig){
-            if(historyValid==0)return current;
+        bool reproject(vec3 p,float distance,vec3 n,float sig,out ivec2 previousPixel,out vec4 old){
+            if(historyValid==0)return false;
             vec3 oldPosition=p+cameraDelta;
             vec4 clip=previousViewProjection*vec4(oldPosition,1);
-            if(clip.w<=0.0)return current;
+            if(clip.w<=0.0)return false;
             vec2 uv=clip.xy/clip.w*.5+.5;
-            if(any(lessThan(uv,vec2(0)))||any(greaterThanEqual(uv,vec2(1))))return current;
+            if(any(lessThan(uv,vec2(0)))||any(greaterThanEqual(uv,vec2(1))))return false;
             ivec2 size=textureSize(history,0);
-            ivec2 previousPixel=clamp(ivec2(uv*vec2(size)),ivec2(0),size-1);
-            vec4 old=texelFetch(history,previousPixel,0);
+            previousPixel=clamp(ivec2(uv*vec2(size)),ivec2(0),size-1);
+            old=texelFetch(history,previousPixel,0);
             vec4 oldNormal=texelFetch(normalHistory,previousPixel,0);
-            if(oldNormal.a!=sig||dot(oldNormal.xyz,n)<.94)return current;
-            if(old.a<=0.0||abs(old.a-length(oldPosition))>max(.12,distance*.012))return current;
+            if(oldNormal.a!=sig||dot(oldNormal.xyz,n)<.94)return false;
+            if(old.a<=0.0||abs(old.a-length(oldPosition))>max(.12,distance*.012))return false;
+            return true;
+        }
+        vec3 temporal(vec3 current,vec3 p,float distance,vec3 n,float sig){
+            ivec2 previousPixel;vec4 old;
+            if(!reproject(p,distance,n,sig,previousPixel,old))return current;
             vec3 bounded=clamp(old.rgb,max(vec3(0),current-vec3(.035)),current+vec3(.035));
             return mix(current,bounded,.78);
         }
+        #if IL_PATH
+        // Path history is independent of fog and bloom. A refresh tile contains 8x8 effect pixels
+        // so neighbouring shader lanes tend to take the same branch. Four phases cover every tile.
+        vec4 progressivePath(vec3 p,vec3 n,vec3 surface,Pbr mapped,vec4 lighting,ivec2 pixel,float distance,float sig){
+            vec4 oldPath=vec4(0),oldCombined;ivec2 oldPixel;
+            if(adaptiveSampling==0){
+                return vec4(pathEstimate(surface+n*.12,n,normalize(-p),mapped,lighting,pixel,frameIndex,rayCount),float(rayCount));
+            }
+            if(reproject(p,distance,n,sig,oldPixel,oldCombined)){
+                // View-dependent paths may not be reused across a significant change of view direction.
+                vec3 oldPosition=p+cameraDelta;
+                float alignment=dot(normalize(p),normalize(oldPosition));
+                float required=mix(.9998,.98,clamp(mapped.rough*(1.0-mapped.metal*.7),0.0,1.0));
+                if(alignment>=required)oldPath=texelFetch(pathHistory,oldPixel,0);
+            }
+            if(any(isnan(oldPath))||any(isinf(oldPath))||oldPath.a<1.0||oldPath.a>32.0)oldPath=vec4(0);
+            oldPath.rgb=clamp(oldPath.rgb,vec3(0),vec3(lighting.a*.30));
+            ivec2 tile=ivec2(gl_FragCoord.xy)/8;
+            int phase=(tile.x+2*tile.y)&3;
+            // Medium/High converge with at least four samples; Ultra with eight before sparse refresh.
+            float warmup=float(max(4,rayCount*2));
+            bool moving=dot(cameraDelta,cameraDelta)>.0004;
+            if(oldPath.a>=warmup&&!moving&&phase!=(frameIndex&3))return oldPath;
+            vec3 fresh=pathEstimate(surface+n*.12,n,normalize(-p),mapped,lighting,pixel,frameIndex,1);
+            // Progressive average with bounded history. A valid zero sample is still a sample.
+            float count=min(oldPath.a+1.0,32.0);
+            return vec4(mix(oldPath.rgb,fresh,1.0/count),count);
+        }
+        #endif
         void main(){
             result=vec4(0);emission=vec4(0);normalData=vec4(0);
+            #if IL_PATH
+            pathData=vec4(0);
+            #endif
             ivec2 pixel=clamp(ivec2(gl_FragCoord.xy/vec2(effectExtent)*vec2(extent)),ivec2(0),extent-1);
             float d=depthAt(pixel);
             if(d>=.999999)return;
@@ -95,19 +137,24 @@ final class EffectsShader {
             ivec3 materialCell=ivec3(floor(surface-n*.12));
             uint material=materialAt(materialCell);
             vec4 lighting=faceLight(surface,n,true);
+            float sig=signature(material);
             vec3 current=vec3(0);
             float seed=fract(hash(gl_FragCoord.xy)+float(frameIndex)*.61803399);
             if(lighting.a>0.02&&rayCount>0&&kind(material)==1u&&!fixture(material)){
                 Pbr mapped=materialSample(material,materialCell,surface,n);
                 #if IL_PATH
-                current+=pathEstimate(surface+n*.12,n,normalize(-p),mapped,lighting,pixel,frameIndex);
+                pathData=progressivePath(p,n,surface,mapped,lighting,pixel,distance,sig);
+                current+=pathData.rgb;
                 #else
                 current+=reflected(surface+n*.12,mapped.normal,normalize(-p),mapped,lighting,seed);
                 #endif
             }
             if(fogSteps>0)current+=scattering(p,.2+.6*seed);
-            float sig=signature(material);
+            #if IL_PATH
+            result=vec4(adaptiveSampling!=0?current:temporal(current,p,distance,n,sig),distance);
+            #else
             result=vec4(temporal(current,p,distance,n,sig),distance);
+            #endif
             normalData=vec4(n,sig);
             if(bloomEnabled!=0)emission=vec4(fixtureLight(surface,n),1);
         }
