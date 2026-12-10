@@ -16,7 +16,7 @@ import java.util.concurrent.ConcurrentLinkedQueue;
 
 /** Bounded direct and diffuse-light solver. All world reads happen on the server thread.
  * Published sections are immutable. New sources stream direct light before GI.
- * Fixture edits retain other sources; actual source removal/off and unsafe blockers withdraw invalid light.
+ * Geometry edits retain the last committed field; actual source removal/off withdraws its contribution.
  */
 public final class WorldLights {
     public static final int RADIUS=16;
@@ -63,7 +63,8 @@ public final class WorldLights {
         BounceGrid grid;
         int[] incoming,next;
         final Set<Long> writable=new HashSet<>();
-        final Set<BlockPos> edits=new LinkedHashSet<>();
+        final Set<BlockPos> edits=new LinkedHashSet<>(),directEdits=new LinkedHashSet<>();
+        Set<BlockPos> patchOriginalEdits,patchOriginalDirectEdits;
         boolean localPatch;
         int[] patchCells;
         BitSet patchGeometry,patchChanged,patchIncomingChanged,patchAffected,patchNextChanged;
@@ -193,7 +194,7 @@ public final class WorldLights {
         dequeue(s);
         if(s.discardPublished||!s.spec.emitting())withdraw(s);
         else{resetBuild(s);s.retaining=!s.complete.isEmpty();}
-        s.invalid=false;s.discardPublished=false;s.edits.clear();
+        s.invalid=false;s.discardPublished=false;s.edits.clear();s.directEdits.clear();
         if(s.spec.emitting()){
             // A genuinely new source should not wait behind distant GI rebuilds.
             if(s.complete.isEmpty()){s.queued=true;directQueue.addFirst(s);}
@@ -263,7 +264,12 @@ public final class WorldLights {
                 if(Math.abs(dx)>GRID_RADIUS||Math.abs(dz)>GRID_RADIUS||dy < -RADIUS||dy>GI_ABOVE)continue;
                 // Geometry edits are queued against the last committed source snapshot.
                 // Never withdraw a whole lamp merely because a door changed collision shape.
-                if(s.spec.emitting())s.edits.add(p);
+                if(s.spec.emitting()){
+                    s.edits.add(p);
+                    // A fixture at/above the emitter is entirely above every downward
+                    // direct ray. Recheck its GI material only, as in the previous fix.
+                    if(!mutation.fixture()||dy<0)s.directEdits.add(p);
+                }
             }
         }
         invalidatedBlocks.clear();
@@ -354,7 +360,8 @@ public final class WorldLights {
             }
             if(s.cursor==GRID_CELLS){
                 s.cursor=0;
-                if(!s.retaining||s.bounce+1>=giBounces)publishBounce(s);
+                if(s.bounce+1>=giBounces&&retryPatch(s))return;
+                if(!s.retaining||s.bounce+1>=giBounces){markDirectChanges(s);publishBounce(s);}
                 if(++s.bounce>=giBounces)s.phase=4;
                 else{s.incoming=s.next;s.next=new int[GRID_CELLS];s.phase=2;}
             }
@@ -416,13 +423,16 @@ public final class WorldLights {
         s.localPatch=false;s.patchCells=null;s.patchGeometry=null;s.patchChanged=null;
         s.patchIncomingChanged=null;s.patchAffected=null;s.patchNextChanged=null;
         s.patchCache=null;s.patchCombined=null;s.patchWritable.clear();
+        s.patchOriginalEdits=null;s.patchOriginalDirectEdits=null;
     }
     private void beginPatch(Source s){
-        if(!s.spec.emitting()){s.edits.clear();return;}
+        if(!s.spec.emitting()){s.edits.clear();s.directEdits.clear();return;}
         // Very large edits use a retained full rebuild; bound the footprint planning work.
-        if(s.edits.size()>32){invalidate(s,false);return;}
-        var edits=new ArrayList<>(s.edits);s.edits.clear();
+        if(s.edits.size()>32){invalidate(s,false);restart(s);return;}
+        var edits=new LinkedHashSet<>(s.edits);var rayEdits=new LinkedHashSet<>(s.directEdits);
+        s.edits.clear();s.directEdits.clear();
         resetBuild(s);s.retaining=true;s.localPatch=true;s.building=new HashMap<>(s.direct);
+        s.patchOriginalEdits=edits;s.patchOriginalDirectEdits=rayEdits;
         s.patchCache=giCache.get(s);s.patchGeometry=new BitSet(GRID_CELLS);
         s.patchChanged=new BitSet(GRID_CELLS);s.patchIncomingChanged=new BitSet(GRID_CELLS);
         int[] work=new int[DIRECT_CELLS.length];int count=0;
@@ -434,7 +444,7 @@ public final class WorldLights {
         // Include previously blocked rays as well, so opening a door restores light.
         for(int n:DIRECT_CELLS){
             int x=n%SIZE-GRID_RADIUS,y=-(n/(SIZE*SIZE)),z=n/SIZE%SIZE-GRID_RADIUS;
-            for(BlockPos p:edits){
+            for(BlockPos p:rayEdits){
                 int bx=p.getX()-s.pos.getX(),by=p.getY()-s.pos.getY(),bz=p.getZ()-s.pos.getZ();
                 if(LocalLightEdits.touches(x,y,z,0,0,bx,by,bz)
                     ||(s.extended&&LocalLightEdits.touches(x,y,z,s.facing.getStepX(),s.facing.getStepZ(),bx,by,bz))){
@@ -451,9 +461,21 @@ public final class WorldLights {
         s.next=s.bounceLayers[s.bounce].clone();
         s.cursor=0;s.phase=2;
     }
+    /** If a second door transition arrived mid-job, do not publish the stale
+     * intermediate result. Rebase both sets of edits on the old committed cache. */
+    private boolean retryPatch(Source s){
+        if(s.patchOriginalEdits==null||s.edits.isEmpty())return false;
+        s.edits.addAll(s.patchOriginalEdits);s.directEdits.addAll(s.patchOriginalDirectEdits);
+        s.bounceLayers=null;s.phase=4;return true;
+    }
+    private void markDirectChanges(Source s){
+        for(var e:s.direct.entrySet())if(e.getValue()!=s.pendingDirect.get(e.getKey()))dirtySections.add(e.getKey());
+        for(var e:s.pendingDirect.entrySet())if(e.getValue()!=s.direct.get(e.getKey()))dirtySections.add(e.getKey());
+    }
     private void finishPatch(Source s){
+        if(retryPatch(s))return;
         prune(s.patchCombined,s.patchWritable);
-        dirtySections.addAll(s.patchWritable);
+        markDirectChanges(s);dirtySections.addAll(s.patchWritable);
         // Direct cells and their combined direct+indirect result commit in one
         // server-thread transaction. No reader sees a cleared intermediate map.
         s.direct=s.pendingDirect;s.complete=Map.copyOf(s.patchCombined);
@@ -471,6 +493,7 @@ public final class WorldLights {
             s.pendingDirect=Map.copyOf(s.building);
             // The old complete field stays live while the replacement is built.
             if(giBounces==0){
+                if(retryPatch(s))return;
                 dirtySections.addAll(s.writable);s.direct=s.pendingDirect;s.complete=s.direct;
                 s.phase=4;s.retaining=false;return;
             }
