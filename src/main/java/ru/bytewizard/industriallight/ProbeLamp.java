@@ -30,7 +30,7 @@ public final class ProbeLamp extends BaseEntityBlock {
         if(level instanceof ServerLevel server){
             int power=(state.getValue(POWER)+1)%16;
             level.setBlockAndUpdate(pos,state.setValue(POWER,power));
-            WorldLights.observe(server,pos,power);
+            if(level.getBlockEntity(pos) instanceof ProbeLampEntity entity)entity.refresh(server,power);
             player.displayClientMessage(Component.translatable("message.industriallight.power",power),true);
         }
         return InteractionResult.sidedSuccess(level.isClientSide);

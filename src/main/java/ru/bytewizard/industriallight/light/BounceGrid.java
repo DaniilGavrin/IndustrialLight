@@ -31,6 +31,7 @@ public final class BounceGrid {
                 if(kind==1){
                     int v=incoming[previous];
                     // Discrete diffuse transfer from the illuminated air adjacent to the hit face.
+                    if(v==0)break;
                     double weight=.40/(1+.35*(d-1)*(d-1));
                     if((m&0x04000000)!=0)weight*=.15;
                     r+=channel(v,16)*albedo(m,16)*weight;
@@ -45,7 +46,6 @@ public final class BounceGrid {
     private static double channel(int v,int shift){return ((v>>>shift)&255)/255.0;}
     private static double albedo(int v,int shift){
         // sRGB map colors -> linear reflectance, bounded to 80 percent.
-        double c=channel(v,shift);
-        return .8*(c<=.04045?c/12.92:Math.pow((c+.055)/1.055,2.4));
+        return .8*LightMath.linearChannel(v,shift);
     }
 }

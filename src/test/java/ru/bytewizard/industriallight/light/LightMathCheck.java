@@ -28,6 +28,11 @@ public final class LightMathCheck {
         check(VolumeLayout.physical(79,4,5)==63,"wrap at end");
         for(int origin=-9;origin<=9;origin++)for(int i=0;i<80;i++)
             check(VolumeLayout.physical(i,origin,5)==Math.floorMod(origin*16+i,80),"ring address");
-        System.out.println("LightMath, BounceGrid and VolumeLayout checks passed");
+        check(LightMath.sourceColor(0x800000)==0xff0000,"hue normalization");
+        check(LightMath.level(LightMath.pack(.8,LightMath.sourceColor(0x800000)))==12,"colored light power");
+        check(LightMath.intensity(8,4,0,15,16,40)==0,"narrow cone");
+        check(LightMath.intensity(8,4,0,15,16,168)>0,"wide cone");
+        check(new LampSpec(99,0xffffff,99,5).equals(new LampSpec(15,0xffffff,16,30)),"bounded lamp settings");
+        System.out.println("LightMath, BounceGrid, VolumeLayout and LampSpec checks passed");
     }
 }

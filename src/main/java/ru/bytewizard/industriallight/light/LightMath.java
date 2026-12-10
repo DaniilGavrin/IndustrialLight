@@ -5,11 +5,15 @@ package ru.bytewizard.industriallight.light;
 public final class LightMath {
     private LightMath(){}
     public static double intensity(double x,double down,double z,int power,int radius){
+        return intensity(x,down,z,power,radius,168);
+    }
+    public static double intensity(double x,double down,double z,int power,int radius,int beam){
         if(power<=0||radius<=0||down<=0)return 0;
         double distance=Math.sqrt(x*x+down*down+z*z);
         if(distance>=radius)return 0;
         double t=distance/radius;
-        double cone=smooth(0.10,0.42,down/distance);
+        double half=Math.toRadians(Math.max(30,Math.min(170,beam))*.5);
+        double cone=smooth(Math.cos(half),Math.cos(half*.78),down/distance);
         return (Math.min(15,power)/15.0)*(1-t*t)*cone;
     }
     private static double smooth(double a,double b,double x){
@@ -17,10 +21,16 @@ public final class LightMath {
     }
     public static int pack(double intensity,int rgb){
         double v=Math.max(0,Math.min(1,intensity));
-        int level=(int)Math.round(15*v);
-        if(level==0)return 0;
-        int r=(int)Math.round(((rgb>>>16)&255)*v),g=(int)Math.round(((rgb>>>8)&255)*v),b=(int)Math.round((rgb&255)*v);
-        return (level<<24)|(r<<16)|(g<<8)|b;
+        return packRgb(((rgb>>>16)&255)*v/255.0,((rgb>>>8)&255)*v/255.0,(rgb&255)*v/255.0);
+    }
+    private static final double[] LINEAR=new double[256];
+    static{for(int i=0;i<256;i++){double c=i/255.0;LINEAR[i]=c<=.04045?c/12.92:Math.pow((c+.055)/1.055,2.4);}}
+    public static double linearChannel(int rgb,int shift){return LINEAR[(rgb>>>shift)&255];}
+    /** Normalize hue, retaining the requested peak intensity independent of sRGB color brightness. */
+    public static int sourceColor(int srgb){
+        double r=linearChannel(srgb,16),g=linearChannel(srgb,8),b=linearChannel(srgb,0),peak=Math.max(r,Math.max(g,b));
+        if(peak==0)return 0;
+        return (byteValue(r/peak)<<16)|(byteValue(g/peak)<<8)|byteValue(b/peak);
     }
     /** Linear RGB quantized consistently with the gameplay scalar. */
     public static int packRgb(double r,double g,double b){

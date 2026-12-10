@@ -22,7 +22,7 @@ public final class WorldLights {
     private static final long TIME_BUDGET=Math.max(1,Math.min(10,Integer.getInteger("industriallight.solverMillis",3)))*1_000_000L;
     private static final int[] DIRECT_CELLS=java.util.stream.IntStream.range(0,CELLS).filter(n->{
         int dx=n%SIZE-RADIUS,dz=n/SIZE%SIZE-RADIUS,dy=n/(SIZE*SIZE)+1;
-        return LightMath.pack(LightMath.intensity(dx,dy-.49,dz,15,RADIUS),0xffffff)!=0;
+        return LightMath.pack(LightMath.intensity(dx,dy-.49,dz,15,RADIUS,170),0xffffff)!=0;
     }).toArray();
     private static final int GI_BOUNCES=Math.max(0,Math.min(2,Integer.getInteger("industriallight.bounces",1)));
     private static final int GI_RANGE=6, GRID_CELLS=SIZE*SIZE*(RADIUS+1);
@@ -44,22 +44,23 @@ public final class WorldLights {
     private final ru.bytewizard.industriallight.network.SectionSync sync=new ru.bytewizard.industriallight.network.SectionSync();
     private static final class Source {
         final BlockPos pos;
-        int power,cursor,phase,bounce;
+        int cursor,phase,bounce,linearColor;
+        LampSpec spec;
         BounceGrid grid;
         int[] incoming,next;
         final Set<Long> writable=new HashSet<>();
         boolean queued,invalid=true;
         Map<Long,int[]> complete=Map.of(),building=new HashMap<>();
-        Source(BlockPos p,int v){pos=p.immutable();power=v;}
+        Source(BlockPos p,LampSpec spec){pos=p.immutable();this.spec=spec;linearColor=spec.linearColor();}
     }
     private WorldLights(){}
     private static WorldLights of(ServerLevel level){synchronized(WORLDS){return WORLDS.computeIfAbsent(level,k->new WorldLights());}}
     private static WorldLights existing(ServerLevel level){return WORLDS.get(level);}
-    public static void observe(ServerLevel level,BlockPos pos,int power){
+    public static void observe(ServerLevel level,BlockPos pos,LampSpec spec){
         WorldLights w=of(level);
         Source s=w.sources.get(pos);
-        if(s==null){s=new Source(pos,power);w.sources.put(s.pos,s);w.index(s,true);w.enqueue(s);}
-        else if(s.power!=power){s.power=power;s.invalid=true;w.enqueue(s);}
+        if(s==null){s=new Source(pos,spec);w.sources.put(s.pos,s);w.index(s,true);w.enqueue(s);}
+        else if(!s.spec.equals(spec)){s.spec=spec;s.linearColor=spec.linearColor();s.invalid=true;w.enqueue(s);}
     }
     public static void remove(ServerLevel level,BlockPos pos){
         WorldLights w=existing(level);if(w==null)return;
@@ -125,14 +126,14 @@ public final class WorldLights {
             BlockState state=level.getBlockState(s.pos);
             if(!state.is(IndustrialLight.PROBE.get())){index(s,false);withdraw(s);queue.remove(s);it.remove();continue;}
             int power=state.getValue(ProbeLamp.POWER);
-            if(s.power!=power){s.power=power;s.invalid=true;enqueue(s);}
+            if(s.spec.power()!=power){s.spec=new LampSpec(power,s.spec.color(),s.spec.range(),s.spec.beam());s.invalid=true;enqueue(s);}
             if(s.invalid){withdraw(s);s.invalid=false;}
         }
         int remaining=BUDGET;
         long start=System.nanoTime();
         while(remaining>0&&!queue.isEmpty()&&System.nanoTime()-start<TIME_BUDGET){
             Source s=queue.removeFirst();s.queued=false;
-            if(s.power==0)continue;
+            if(!s.spec.emitting())continue;
             if(s.phase==1&&s.grid==null){
                 if(activeGrids>=MAX_ACTIVE_GRIDS){enqueue(s);remaining--;continue;}
                 s.grid=new BounceGrid(SIZE,RADIUS+1,SIZE);activeGrids++;
@@ -170,7 +171,7 @@ public final class WorldLights {
             if(s.cursor==GRID_CELLS){s.phase=2;s.cursor=0;s.incoming=s.grid.direct;s.next=new int[GRID_CELLS];}
         }else if(s.phase==2){
             // Same bounded source volume as direct illumination. No lighting through unknown chunks.
-            if(dx*dx+dz*dz+dy*dy<=RADIUS*RADIUS)s.next[n]=s.grid.gather(n,s.incoming,GI_RANGE);
+            if(dx*dx+dz*dz+dy*dy<=s.spec.range()*s.spec.range())s.next[n]=s.grid.gather(n,s.incoming,GI_RANGE);
             if(s.cursor==GRID_CELLS){s.phase=3;s.cursor=0;}
         }else if(s.phase==3){
             int v=s.next[n];
@@ -188,8 +189,8 @@ public final class WorldLights {
     }
     private void solve(ServerLevel level,Source s,int n){
         int dx=n%SIZE-RADIUS,dz=(n/SIZE)%SIZE-RADIUS,dy=n/(SIZE*SIZE)+1;
-        double intensity=LightMath.intensity(dx,dy-.49,dz,s.power,RADIUS);
-        int packed=LightMath.pack(intensity,0xffffff);if(packed==0)return;
+        double intensity=LightMath.intensity(dx,dy-.49,dz,s.spec.power(),s.spec.range(),s.spec.beam());
+        int packed=LightMath.pack(intensity,s.linearColor);if(packed==0)return;
         BlockPos target=s.pos.offset(dx,-dy,dz);
         if(level.isOutsideBuildHeight(target)||!loaded(level,s.pos,target))return;
         Vec3 start=Vec3.atBottomCenterOf(s.pos).add(0,-.01,0),end=Vec3.atCenterOf(target);
@@ -207,7 +208,7 @@ public final class WorldLights {
         if(dirtySections.isEmpty())return;
         for(long section:dirtySections){
             int[] out=null;
-            for(Source s:sources.values()){
+            for(Source s:sourceIndex.getOrDefault(section,Set.of())){
                 int[] data=s.complete.get(section);if(data==null)continue;
                 if(out==null)out=data.clone();
                 else for(int i=0;i<4096;i++)out[i]=LightMath.add(out[i],data[i]);
