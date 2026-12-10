@@ -15,5 +15,5 @@ public final class LightField {
     public int level(BlockPos p){return LightMath.level(sample(p));}
     public int sections(){return sections.size();}
     /** Ownership of arrays transfers here. Callers must never modify published arrays. */
-    void publish(Map<Long,int[]> next){sections=Map.copyOf(next);}
+    public void publish(Map<Long,int[]> next){sections=Map.copyOf(next);}
 }

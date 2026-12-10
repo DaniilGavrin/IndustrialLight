@@ -28,6 +28,7 @@ public final class WorldLights {
     private final ConcurrentLinkedQueue<BlockPos> changes=new ConcurrentLinkedQueue<>();
     private final ConcurrentLinkedQueue<ChunkPos> chunks=new ConcurrentLinkedQueue<>();
     private boolean bound;
+    private final ru.bytewizard.industriallight.network.SectionSync sync=new ru.bytewizard.industriallight.network.SectionSync();
     private static final class Source {
         final BlockPos pos;
         int power,cursor;
@@ -110,6 +111,7 @@ public final class WorldLights {
             else {s.complete=Map.copyOf(s.building);s.building=new HashMap<>();dirtySections.addAll(s.complete.keySet());}
         }
         publish();
+        sync.tick(level,merged);
     }
     private void solve(ServerLevel level,Source s,int n){
         int dx=n%SIZE-RADIUS,dz=(n/SIZE)%SIZE-RADIUS,dy=n/(SIZE*SIZE)+1;
