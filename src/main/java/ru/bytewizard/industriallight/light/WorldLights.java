@@ -24,7 +24,7 @@ public final class WorldLights {
     private static final long TIME_BUDGET=Math.max(1,Math.min(10,Integer.getInteger("industriallight.solverMillis",3)))*1_000_000L;
     private static final int[] DIRECT_CELLS=DirectOrder.nearestFirst(SIZE,RADIUS+1,n->{
         int dx=n%SIZE-GRID_RADIUS,dz=n/SIZE%SIZE-GRID_RADIUS,dy=n/(SIZE*SIZE);
-        double x=Math.max(0,Math.abs(dx)-1.4),z=Math.max(0,Math.abs(dz)-1.4),down=dy+FixtureOptics.ORIGIN-.5;
+        double x=Math.max(0,Math.abs(dx)-1.5),z=Math.max(0,Math.abs(dz)-1.5),down=Math.max(0,dy-.5);
         return x*x+z*z+down*down<RADIUS*RADIUS;
     });
     private int giBounces=1,shadowSamples=1;
@@ -105,7 +105,7 @@ public final class WorldLights {
     public static void forgetPlayer(java.util.UUID player){synchronized(WORLDS){for(WorldLights w:WORLDS.values())w.sync.forget(player);}}
     public static String stats(ServerLevel level){
         WorldLights w=existing(level);
-        return w==null?"sources=0, pending=0, sections=0":"sources="+w.sources.size()+", pending="+w.pending()+", direct pending="+w.directQueue.size()+", GI pending="+w.giQueue.size()+", sections="+w.field.sections()+", GI bounces="+w.giBounces+", shadow samples="+w.shadowSamples+", GI above="+GI_ABOVE+", active grids="+w.activeGrids+", processed cells="+w.solvedCells+", solver ms="+String.format(java.util.Locale.ROOT,"%.3f",w.solverMs)+", "+w.sync.stats();
+        return w==null?"sources=0, pending=0, sections=0":"sources="+w.sources.size()+", pending="+w.pending()+", direct pending="+w.directQueue.size()+", GI pending="+w.giQueue.size()+", sections="+w.field.sections()+", GI bounces="+w.giBounces+", shadow samples="+w.shadowSamples+", optics=diffuse-area, area samples="+DiffuseAreaLight.samples(w.shadowSamples)+", GI above="+GI_ABOVE+", active grids="+w.activeGrids+", processed cells="+w.solvedCells+", solver ms="+String.format(java.util.Locale.ROOT,"%.3f",w.solverMs)+", "+w.sync.stats();
     }
     /** Read-only scan of published fields, bounded to 27 nearest sections. */
     public static String giReport(ServerLevel level,BlockPos near){
@@ -347,7 +347,9 @@ public final class WorldLights {
         // A cell containing farmland or a bottom slab still contains free air above
         // its collision shape. Sample that air, not the solid center of the block.
         var shape=level.getBlockState(target).getCollisionShape(level,target);
-        double y=.5;
+        // The entire ceiling layer is represented by air close to the diffuser,
+        // not an arbitrary center half a block below it.
+        double y=DiffuseAreaLight.sampleHeight(dy);
         if(!shape.isEmpty()){
             double top=shape.max(Direction.Axis.Y);
             if(top>=.5&&top<1.0)y=(top+1.0)*.5;
@@ -366,18 +368,19 @@ public final class WorldLights {
     }
     private int segment(ServerLevel level,Source s,BlockPos pos,Vec3 end){
         boolean xAxis=s.facing.getAxis()==Direction.Axis.X;
-        int r=0,g=0,b=0;
-        for(int i=0;i<shadowSamples;i++){
-            double along=FixtureOptics.along(i),across=FixtureOptics.across(i);
+        double r=0,g=0,b=0;
+        int count=DiffuseAreaLight.samples(shadowSamples);
+        for(int i=0;i<count;i++){
+            double along=DiffuseAreaLight.along(i,count),across=DiffuseAreaLight.across(i,count);
             Vec3 start=Vec3.atBottomCenterOf(pos).add(xAxis?along:across,FixtureOptics.ORIGIN,xAxis?across:along);
-            double intensity=LightMath.intensity(end.x-start.x,start.y-end.y,end.z-start.z,s.spec.power(),s.spec.range(),s.spec.beam());
+            double intensity=DiffuseAreaLight.intensity(end.x-start.x,start.y-end.y,end.z-start.z,s.spec.power(),s.spec.range(),s.spec.beam());
             int sample=LightMath.pack(intensity,s.linearColor);
             if(sample==0)continue;
             int value=RayTransmission.trace(level,start,end,sample);
-            r+=(value>>>16)&255;g+=(value>>>8)&255;b+=value&255;
+            double weight=DiffuseAreaLight.weight(i,count);
+            r+=((value>>>16)&255)*weight;g+=((value>>>8)&255)*weight;b+=(value&255)*weight;
         }
-        double denom=255.0*shadowSamples;
-        return LightMath.packRgb(r/denom,g/denom,b/denom);
+        return LightMath.packRgb(r/255.0,g/255.0,b/255.0);
     }
     private static boolean loaded(ServerLevel level,BlockPos a,BlockPos b){
         int x0=Math.min(a.getX(),b.getX())>>4,x1=Math.max(a.getX(),b.getX())>>4;
@@ -388,14 +391,14 @@ public final class WorldLights {
     private void publish(){
         if(dirtySections.isEmpty())return;
         for(long section:dirtySections){
-            int[] out=null,directOut=null;
+            // Sum all source channels before the single normalization step. Sequential
+            // channel clipping turns an entire row of purple lamps into white light.
+            List<int[]> directInputs=new ArrayList<>(),combinedInputs=new ArrayList<>();
             for(Source s:sourceIndex.getOrDefault(section,Set.of())){
-                int[] direct=s.direct.get(section);
-                if(direct!=null){if(directOut==null)directOut=direct.clone();else for(int i=0;i<4096;i++)directOut[i]=LightMath.add(directOut[i],direct[i]);}
-                int[] data=s.complete.get(section);if(data==null)continue;
-                if(out==null)out=data.clone();
-                else for(int i=0;i<4096;i++)out[i]=LightMath.add(out[i],data[i]);
+                int[] direct=s.direct.get(section);if(direct!=null)directInputs.add(direct);
+                int[] data=s.complete.get(section);if(data!=null)combinedInputs.add(data);
             }
+            int[] out=LightMath.combineSections(combinedInputs),directOut=LightMath.combineSections(directInputs);
             if(directOut==null)directMerged.remove(section);else if(!Arrays.equals(directMerged.get(section),directOut))directMerged.put(section,directOut);
             if(out==null)merged.remove(section);else if(!Arrays.equals(merged.get(section),out))merged.put(section,out);
         }

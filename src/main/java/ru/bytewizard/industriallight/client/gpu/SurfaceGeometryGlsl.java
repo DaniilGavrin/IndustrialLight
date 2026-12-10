@@ -96,11 +96,16 @@ final class SurfaceGeometryGlsl {
             uint v=texelFetch(field,physical(cell),0).r;
             return vec4(unpackRgb(v),float(v>>24u)/15.0);
         }
-        bool freeCell(ivec3 cell){uint k=kind(materialAt(cell));return k==0u||k==3u;}
+        bool freeCell(ivec3 cell,float localY){
+            uint m=materialAt(cell),k=kind(m);
+            // The ceiling fixture does not occupy its entire voxel. Its lower
+            // air space participates in interpolation, never the metal housing.
+            return k==0u||k==3u||(fixture(m)&&localY<.875);
+        }
         // Interpolate only along the visible face, never through its normal into the wall.
         // Unknown/solid neighbours contribute zero, and diagonal taps cannot cross two blocked sides.
         vec4 faceLight(vec3 surface,vec3 n,bool geometryReady){
-            vec3 p=surface+n*0.12;
+            vec3 p=surface+n*0.16;
             ivec3 anchor=ivec3(floor(p));
             vec4 nearest=cellLight(anchor);
             vec3 a=abs(n);
@@ -116,9 +121,10 @@ final class SurfaceGeometryGlsl {
             float wu=abs(du),wv=abs(dv);
             vec4 lu=cellLight(anchor+u),lv=cellLight(anchor+v),ld=cellLight(anchor+u+v);
             if(max(max(nearest.a,lu.a),max(lv.a,ld.a))<=0.0)return vec4(0);
-            if(!freeCell(anchor))return nearest;
-            bool okU=freeCell(anchor+u),okV=freeCell(anchor+v);
-            bool okD=okU&&okV&&freeCell(anchor+u+v);
+            float localY=fract(p.y);
+            if(!freeCell(anchor,localY))return nearest;
+            bool okU=freeCell(anchor+u,localY),okV=freeCell(anchor+v,localY);
+            bool okD=okU&&okV&&freeCell(anchor+u+v,localY);
             // Solid/unknown taps are invalid, not black light samples. Real free dark taps
             // still contribute their zero. Normalize the remaining weights at geometry edges.
             float a0=(1.0-wu)*(1.0-wv),a1=okU?wu*(1.0-wv):0.0;

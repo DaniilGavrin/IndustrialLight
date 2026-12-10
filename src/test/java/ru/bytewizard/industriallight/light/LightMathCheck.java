@@ -85,6 +85,7 @@ public final class LightMathCheck {
             seen[i]=true;last=distance;
         }
         for(int i=0;i<seen.length;i++)check(seen[i]==(i%3!=0),"no missing direct cells");
+        AreaLightCheck.verify();
         System.out.println("LightMath, BounceGrid, VolumeLayout, LampSpec, transmission, SectionRuns, BlockLightNibbles and DirectOrder checks passed");
     }
 }

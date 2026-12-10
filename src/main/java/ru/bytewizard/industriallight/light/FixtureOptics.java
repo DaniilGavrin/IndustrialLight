@@ -11,6 +11,6 @@ public final class FixtureOptics {
         return sample==0?0:sample==1||sample==3?-.10:.10;
     }
     public static double intensity(double x,double y,double z,LampSpec spec){
-        return LightMath.intensity(x,ORIGIN-y,z,spec.power(),spec.range(),spec.beam());
+        return DiffuseAreaLight.intensity(x,ORIGIN-y,z,spec.power(),spec.range(),spec.beam());
     }
 }

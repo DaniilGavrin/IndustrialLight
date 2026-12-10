@@ -85,7 +85,7 @@ final class SurfaceShader {
             // At zero energy the transform continuously becomes identity; no sudden hue switch.
             if(peak>0.0){
                 vec3 chroma=lighting.rgb/peak;
-                float tint=0.78*smoothstep(0.0,0.48,peak);
+                float tint=0.95*smoothstep(0.0,0.48,peak);
                 // The block-light adapter supplies the scalar response before this pass.
                 // Never replace a dark texel with a map-color/voxel-average floor.
                 linear*=mix(vec3(1),chroma,tint);

@@ -56,12 +56,35 @@ public final class LightMath {
     }
     public static int quantizeRadiance(int v){return level(v)==0?0:v;}
     public static int addRadiance(int a,int b){
-        return packRadiance((((a>>>16)&255)+((b>>>16)&255))/255.0,(((a>>>8)&255)+((b>>>8)&255))/255.0,((a&255)+(b&255))/255.0);
+        int r=((a>>>16)&255)+((b>>>16)&255),g=((a>>>8)&255)+((b>>>8)&255),bl=(a&255)+(b&255);
+        double scale=1.0/Math.max(255,Math.max(r,Math.max(g,bl)));
+        return packRadiance(r*scale,g*scale,bl*scale);
     }
     private static int byteValue(double v){return (int)Math.round(255*Math.max(0,Math.min(1,v)));}
+    /** Preserve chromaticity while fitting summed radiance into the bounded wire format. */
+    public static int packAccumulated(long r,long g,long b){
+        long peak=Math.max(r,Math.max(g,b));
+        if(peak==0)return 0;
+        double scale=1.0/Math.max(255,peak);
+        return packRgb(r*scale,g*scale,b*scale);
+    }
     public static int add(int a,int b){
         if(a==0)return b;if(b==0)return a;
-        return packRgb((((a>>>16)&255)+((b>>>16)&255))/255.0,(((a>>>8)&255)+((b>>>8)&255))/255.0,((a&255)+(b&255))/255.0);
+        return packAccumulated(((a>>>16)&255)+((b>>>16)&255),((a>>>8)&255)+((b>>>8)&255),(a&255)+(b&255));
+    }
+    /** Source order independent. A single immutable input can be shared unchanged. */
+    public static int[] combineSections(java.util.List<int[]> inputs){
+        if(inputs.isEmpty())return null;
+        if(inputs.size()==1)return inputs.getFirst();
+        int[] out=new int[4096];
+        for(int i=0;i<out.length;i++){
+            long r=0,g=0,b=0;
+            for(int j=0;j<inputs.size();j++){
+                int v=inputs.get(j)[i];r+=(v>>>16)&255;g+=(v>>>8)&255;b+=v&255;
+            }
+            out[i]=packAccumulated(r,g,b);
+        }
+        return out;
     }
     public static int level(int packed){return packed>>>24;}
     /** First-stage overlap policy: max per channel, max gameplay level. No unbounded additive light. */
