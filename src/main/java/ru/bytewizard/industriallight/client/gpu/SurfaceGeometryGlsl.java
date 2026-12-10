@@ -26,8 +26,7 @@ final class SurfaceGeometryGlsl {
             if(va&&(!vb||abs(a-d)<abs(b-d)))return p-positionAt(lo,a);
             return positionAt(hi,b)-p;
         }
-        vec3 normalAt(ivec2 pixel,float d,vec3 p){
-            vec3 dx=axisDelta(pixel,ivec2(1,0),d,p),dy=axisDelta(pixel,ivec2(0,1),d,p);
+        vec3 normalFromDeltas(vec3 p,vec3 dx,vec3 dy){
             vec3 n=cross(dx,dy);
             float l=dot(n,n);
             if(l<1e-14||any(isnan(n))||any(isinf(n)))return vec3(0);
@@ -43,6 +42,19 @@ final class SurfaceGeometryGlsl {
                 return vec3(0,0,sign(n.z));
             }
             return n;
+        }
+        vec3 normalAt(ivec2 pixel,float d,vec3 p){
+            return normalFromDeltas(p,axisDelta(pixel,ivec2(1,0),d,p),axisDelta(pixel,ivec2(0,1),d,p));
+        }
+        vec3 fastNormal(ivec2 pixel,float d,vec3 p,vec3 dx,vec3 dy){
+            // Flat, continuous quads use the cheap derivative path. Silhouettes and image edges use one-sided depth.
+            float limit=max(.025,length(p)*.009);
+            bool edge=any(equal(pixel,ivec2(0)))||any(equal(pixel,extent-1));
+            if(!edge&&length(dx)<limit&&length(dy)<limit){
+                vec3 n=normalFromDeltas(p,dx,dy);
+                if(max(abs(n.x),max(abs(n.y),abs(n.z)))>.985)return n;
+            }
+            return normalAt(pixel,d,p);
         }
         vec4 cellLight(ivec3 cell){
             if(!inside(cell))return vec4(0);

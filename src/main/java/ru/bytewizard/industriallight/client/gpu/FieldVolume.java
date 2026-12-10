@@ -22,13 +22,19 @@ final class FieldVolume implements AutoCloseable {
     private IntBuffer staging;
     int texture,x,y,z;
     long uploads;
+    private Map<Long,int[]> lastSnapshot;
+    private long lastRevision=Long.MIN_VALUE;
+    private boolean positioned;
+    void update(int sx,int sy,int sz,Map<Long,int[]> snapshot){update(sx,sy,sz,snapshot,0);}
     FieldVolume(){this(0);}
     FieldVolume(int empty){this.empty=empty;}
     int offsetX(){return VolumeLayout.offset(x,SECTIONS);}
     int offsetY(){return VolumeLayout.offset(y,SECTIONS);}
     int offsetZ(){return VolumeLayout.offset(z,SECTIONS);}
-    void update(int sx,int sy,int sz,Map<Long,int[]> snapshot){
-        x=sx-SECTIONS/2;y=sy-SECTIONS/2;z=sz-SECTIONS/2;
+    void update(int sx,int sy,int sz,Map<Long,int[]> snapshot,long revision){
+        int ox=sx-SECTIONS/2,oy=sy-SECTIONS/2,oz=sz-SECTIONS/2;
+        if(texture!=0&&positioned&&x==ox&&y==oy&&z==oz&&lastSnapshot==snapshot&&lastRevision==revision)return;
+        x=ox;y=oy;z=oz;
         int previous=glGetInteger(GL_TEXTURE_BINDING_3D),pbo=glGetInteger(GL_PIXEL_UNPACK_BUFFER_BINDING);
         int[] old=new int[UNPACK.length];for(int i=0;i<old.length;i++)old[i]=glGetInteger(UNPACK[i]);
         try{
@@ -56,6 +62,7 @@ final class FieldVolume implements AutoCloseable {
                 glTexSubImage3D(GL_TEXTURE_3D,0,px*16,pz*16,py*16,16,16,16,GL_RED_INTEGER,GL_UNSIGNED_INT,staging);
                 keys[slot]=key;data[slot]=cells;valid[slot]=true;uploads++;
             }
+            lastSnapshot=snapshot;lastRevision=revision;positioned=true;
         }finally{
             glBindTexture(GL_TEXTURE_3D,previous);glBindBuffer(GL_PIXEL_UNPACK_BUFFER,pbo);
             for(int i=0;i<old.length;i++)glPixelStorei(UNPACK[i],old[i]);
@@ -65,6 +72,6 @@ final class FieldVolume implements AutoCloseable {
     public void close(){
         if(texture!=0)glDeleteTextures(texture);texture=0;
         if(staging!=null)MemoryUtil.memFree(staging);staging=null;
-        Arrays.fill(valid,false);Arrays.fill(data,null);
+        Arrays.fill(valid,false);Arrays.fill(data,null);lastSnapshot=null;positioned=false;
     }
 }

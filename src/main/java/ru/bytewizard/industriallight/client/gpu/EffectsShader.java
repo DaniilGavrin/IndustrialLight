@@ -16,6 +16,7 @@ final class EffectsShader {
         uniform ivec2 effectExtent;
         uniform int frameIndex;
         uniform int historyValid;
+        uniform int bloomEnabled;
         uniform sampler2D history;
         uniform mat4 previousViewProjection;
         uniform vec3 cameraDelta;
@@ -93,7 +94,7 @@ final class EffectsShader {
                 current+=reflected(surface+n*.12,n,normalize(-p),material,lighting,seed);
             if(fogSteps>0)current+=scattering(p,.2+.6*seed);
             result=vec4(temporal(current,p,distance),distance);
-            emission=vec4(fixtureLight(surface,n),1);
+            if(bloomEnabled!=0)emission=vec4(fixtureLight(surface,n),1);
         }
         """;
 }

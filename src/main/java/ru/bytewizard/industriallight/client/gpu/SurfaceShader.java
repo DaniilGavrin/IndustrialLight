@@ -50,11 +50,18 @@ final class SurfaceShader {
             vec4 base=texelFetch(sceneColor,pixel,0);
             result=base;
             float d=depthAt(pixel);
-            if(d>=0.999999)return;
-            vec3 p=positionAt(pixel,d);
+            vec3 p=positionAt(pixel,min(d,0.999999));
+            vec3 dx=dFdx(p),dy=dFdy(p);
+            if(d>=0.999999){
+                if(hasBloom!=0)result=vec4(toSrgb(toLinear(base.rgb)+bloomAt(pixel)),base.a);
+                return;
+            }
             if(!validPosition(p))return;
-            vec3 n=normalAt(pixel,d,p);
-            if(dot(n,n)<0.5)return;
+            vec3 n=fastNormal(pixel,d,p,dx,dy);
+            if(dot(n,n)<0.5){
+                if(hasBloom!=0)result=vec4(toSrgb(toLinear(base.rgb)+bloomAt(pixel)),base.a);
+                return;
+            }
             vec3 surface=p+cameraLocal;
             if(surfaceMode==5){result=vec4(n*0.5+0.5,base.a);return;}
             if(surfaceMode==4){
@@ -68,22 +75,20 @@ final class SurfaceShader {
                 return;
             }
             vec4 lighting=faceLight(surface,n,hasGeometry!=0);
-            vec3 linear=toLinear(base.rgb);
             float peak=max(lighting.r,max(lighting.g,lighting.b));
+            vec3 emitter=hasGeometry!=0?fixtureLight(surface,n):vec3(0);
+            float e=max(emitter.r,max(emitter.g,emitter.b));
+            if(peak<=0.0&&e<=0.0&&hasEffects==0&&hasBloom==0)return;
+            vec3 linear=toLinear(base.rgb);
             // At zero energy the transform continuously becomes identity; no sudden hue switch.
             if(peak>0.0){
                 vec3 chroma=lighting.rgb/peak;
                 float tint=0.78*smoothstep(0.0,0.48,peak);
                 linear*=mix(vec3(1),chroma,tint)*(vec3(1)+lighting.rgb*0.35);
             }
-            if(hasGeometry!=0){
-                vec3 emitter=fixtureLight(surface,n);
-                float e=max(emitter.r,max(emitter.g,emitter.b));
-                if(e>0.0)linear=mix(linear,max(linear*0.15,emitter),smoothstep(0.0,0.3,e)*0.85);
-            }
+            if(e>0.0)linear=mix(linear,max(linear*0.15,emitter),smoothstep(0.0,0.3,e)*0.85);
             if(hasEffects!=0)linear+=upsample(pixel,length(p));
             if(hasBloom!=0)linear+=bloomAt(pixel);
-            if(peak<=0.0&&hasGeometry==0&&hasEffects==0&&hasBloom==0)return;
             result=vec4(toSrgb(linear),base.a);
         }
         """;

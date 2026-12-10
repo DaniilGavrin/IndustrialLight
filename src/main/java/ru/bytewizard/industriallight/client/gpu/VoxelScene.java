@@ -18,9 +18,9 @@ final class VoxelScene {
     private ClientLevel world;
     private int x,y,z;
     private boolean positioned;
-    private long clock,scans;
-    void reset(){world=null;sections.clear();sampled.clear();dirty.clear();positioned=false;}
-    void invalidate(long key){if(positioned&&inside(key)){sections.remove(key);sampled.remove(key);dirty.add(key);}}
+    private long clock,scans,revision;
+    void reset(){revision++;world=null;sections.clear();sampled.clear();dirty.clear();positioned=false;}
+    void invalidate(long key){if(positioned&&inside(key)){if(sections.remove(key)!=null)revision++;sampled.remove(key);dirty.add(key);}}
     void invalidateChunk(int cx,int cz){
         if(!positioned||cx<x||cx>=x+FieldVolume.SECTIONS||cz<z||cz>=z+FieldVolume.SECTIONS)return;
         for(int sy=y;sy<y+FieldVolume.SECTIONS;sy++)invalidate(SectionPos.asLong(cx,sy,cz));
@@ -36,7 +36,7 @@ final class VoxelScene {
         int r=FieldVolume.SECTIONS/2,ox=(camera.getX()>>4)-r,oy=(camera.getY()>>4)-r,oz=(camera.getZ()>>4)-r;
         if(!positioned||x!=ox||y!=oy||z!=oz){
             x=ox;y=oy;z=oz;positioned=true;
-            sections.keySet().removeIf(k->!inside(k));sampled.keySet().removeIf(k->!inside(k));dirty.removeIf(k->!inside(k));
+            if(sections.keySet().removeIf(k->!inside(k)))revision++;sampled.keySet().removeIf(k->!inside(k));dirty.removeIf(k->!inside(k));
         }
         List<Long> pending=new ArrayList<>();
         for(int dy=0;dy<FieldVolume.SECTIONS;dy++)for(int dz=0;dz<FieldVolume.SECTIONS;dz++)for(int dx=0;dx<FieldVolume.SECTIONS;dx++){
@@ -51,9 +51,9 @@ final class VoxelScene {
         dirty.remove(key);sampled.put(key,clock);
         int sx=SectionPos.x(key),sy=SectionPos.y(key),sz=SectionPos.z(key);
         var chunk=level.getChunkSource().getChunk(sx,sz,ChunkStatus.FULL,false);
-        if(chunk==null){sections.remove(key);return;}
+        if(chunk==null){if(sections.remove(key)!=null)revision++;return;}
         int by=sy*16;
-        if(level.isOutsideBuildHeight(by)||level.isOutsideBuildHeight(by+15)){sections.remove(key);return;}
+        if(level.isOutsideBuildHeight(by)||level.isOutsideBuildHeight(by+15)){if(sections.remove(key)!=null)revision++;return;}
         int[] data=new int[4096];
         var pos=new BlockPos.MutableBlockPos();
         for(int dy=0;dy<16;dy++)for(int dz=0;dz<16;dz++)for(int dx=0;dx<16;dx++){
@@ -62,10 +62,11 @@ final class VoxelScene {
             data[(dy<<8)|(dz<<4)|dx]=MaterialEncoding.encode(level,pos,state);
         }
         int[] previous=sections.get(key);
-        if(!Arrays.equals(previous,data))sections.put(key,data);
+        if(!Arrays.equals(previous,data)){sections.put(key,data);revision++;}
         scans++;
     }
     Map<Long,int[]> snapshot(){return sections;}
     int size(){return sections.size();}
     long scans(){return scans;}
+    long revision(){return revision;}
 }

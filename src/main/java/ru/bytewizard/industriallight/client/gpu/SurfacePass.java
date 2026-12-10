@@ -33,7 +33,7 @@ public final class SurfacePass {
     private static float fogDensity=0.003f;
     public static void quality(Quality next){quality=next;effects.invalidate();}
     public static void fog(boolean enabled){fogEnabled=enabled;effects.invalidate();}
-    public static void bloom(boolean enabled){bloomEnabled=enabled;}
+    public static void bloom(boolean enabled){bloomEnabled=enabled;effects.invalidate();}
     public static void temporal(boolean enabled){temporalEnabled=enabled;effects.invalidate();}
     public static void density(float value){fogDensity=Math.max(0,Math.min(.02f,value));effects.invalidate();}
     private static Mode effectiveMode(){return mode==Mode.TRACE&&(!GpuDiagnostics.traceReady()||traceFailed)?Mode.LIGHT:mode;}
@@ -72,7 +72,11 @@ public final class SurfacePass {
         }
         idleTicks=0;
         if(needsGeometry()&&!failed&&mc.level!=null&&mc.player!=null&&GpuDiagnostics.fieldReady()){
-            scene.tick(mc.level,BlockPos.containing(mc.gameRenderer.getMainCamera().getPosition()));
+            try{scene.tick(mc.level,BlockPos.containing(mc.gameRenderer.getMainCamera().getPosition()));}
+            catch(RuntimeException failure){
+                scene.reset();traceFailed=true;failed=true;detail="geometry capture failed";
+                LOG.warn("IndustrialLight geometry capture failed; vanilla fallback",failure);release();
+            }
         }else if(!needsGeometry()&&geometry.texture!=0){geometry.close();scene.reset();}
     }
     public static void render(RenderLevelStageEvent event){
@@ -89,7 +93,7 @@ public final class SurfacePass {
         if(w<=0||h<=0||target.getDepthTextureId()<=0||target.getColorTextureId()<=0)return;
         if(glGetInteger(GL_DRAW_FRAMEBUFFER_BINDING)!=target.frameBufferId){detail="main target not bound";return;}
         if(glGetInteger(GL_DRAW_BUFFER0)!=GL_COLOR_ATTACHMENT0){detail="unexpected draw buffer";return;}
-        if(glGetInteger(GL_MAX_3D_TEXTURE_SIZE)<FieldVolume.SIZE||w>glGetInteger(GL_MAX_TEXTURE_SIZE)||h>glGetInteger(GL_MAX_TEXTURE_SIZE)){
+        if(glGetInteger(GL_MAX_TEXTURE_IMAGE_UNITS)<6||glGetInteger(GL_MAX_DRAW_BUFFERS)<2||glGetInteger(GL_MAX_3D_TEXTURE_SIZE)<FieldVolume.SIZE||w>glGetInteger(GL_MAX_TEXTURE_SIZE)||h>glGetInteger(GL_MAX_TEXTURE_SIZE)){
             detail="texture limit";return;
         }
         long started=System.nanoTime();
@@ -127,7 +131,7 @@ public final class SurfacePass {
                 if(volume.sections()==0)return false;
                 if(needsGeometry()){
                     glActiveTexture(GL_TEXTURE3);
-                    geometry.update(at.getX()>>4,at.getY()>>4,at.getZ()>>4,scene.snapshot());
+                    geometry.update(at.getX()>>4,at.getY()>>4,at.getZ()>>4,scene.snapshot(),scene.revision());
                 }
                 ensureProgram();
                 glActiveTexture(GL_TEXTURE0);glBindBuffer(GL_PIXEL_UNPACK_BUFFER,0);
@@ -150,6 +154,7 @@ public final class SurfacePass {
                     glUniform1i(loc("history"),4);
                     boolean history=temporalEnabled&&effects.reusable(cam,volume.uploads,geometry.uploads);
                     glUniform1i(loc("historyValid"),history?1:0);
+                    glUniform1i(loc("bloomEnabled"),bloomEnabled?1:0);
                     glUniformMatrix4fv(loc("previousViewProjection"),false,effects.previous.get(stack.mallocFloat(16)));
                     Vec3 delta=cam.subtract(effects.previousCamera);
                     glUniform3f(loc("cameraDelta"),(float)delta.x,(float)delta.y,(float)delta.z);
