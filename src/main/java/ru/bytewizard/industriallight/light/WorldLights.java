@@ -14,7 +14,7 @@ import java.util.*;
 import java.util.concurrent.ConcurrentLinkedQueue;
 
 /** Bounded direct and diffuse-light solver. All world reads happen on the server thread.
- * Published sections are immutable; invalidated contributions are withdrawn before rebuilding.
+ * Published sections are immutable. Obstacle removals retain the previous field until replacement; unsafe changes withdraw it.
  */
 public final class WorldLights {
     public static final int RADIUS=16;
@@ -36,14 +36,15 @@ public final class WorldLights {
     private final Map<Long,int[]> directMerged=new HashMap<>();
     private final Set<Long> dirtySections=new HashSet<>();
     private final ArrayDeque<Source> queue=new ArrayDeque<>();
-    private final ConcurrentLinkedQueue<BlockPos> changes=new ConcurrentLinkedQueue<>();
+    private record Mutation(BlockPos pos,boolean discard){}
+    private final ConcurrentLinkedQueue<Mutation> changes=new ConcurrentLinkedQueue<>();
     private final ConcurrentLinkedQueue<ChunkPos> chunks=new ConcurrentLinkedQueue<>();
     private boolean bound;
     private int activeGrids;
     private long solvedCells;
     private double solverMs;
     private final Map<Long,Set<Source>> sourceIndex=new HashMap<>();
-    private final Set<Long> invalidatedSections=new HashSet<>();
+    private final Map<Long,Boolean> invalidatedSections=new HashMap<>();
     private final ru.bytewizard.industriallight.network.SectionSync sync=new ru.bytewizard.industriallight.network.SectionSync();
     private static final class Source {
         final BlockPos pos;
@@ -52,8 +53,8 @@ public final class WorldLights {
         BounceGrid grid;
         int[] incoming,next;
         final Set<Long> writable=new HashSet<>();
-        boolean queued,invalid=true;
-        Map<Long,int[]> complete=Map.of(),direct=Map.of(),building=new HashMap<>();
+        boolean queued,invalid=true,discardPublished=true,retaining;
+        Map<Long,int[]> complete=Map.of(),direct=Map.of(),pendingDirect=Map.of(),building=new HashMap<>();
         Source(BlockPos p,LampSpec local,LampSpec spec){pos=p.immutable();this.local=local;this.spec=spec;linearColor=spec.linearColor();}
     }
     private WorldLights(){}
@@ -64,7 +65,7 @@ public final class WorldLights {
         LampSpec effective=w.settings==null?spec:w.settings.apply(spec);
         Source s=w.sources.get(pos);
         if(s==null){s=new Source(pos,spec,effective);w.sources.put(s.pos,s);w.index(s,true);w.enqueue(s);}
-        else{s.local=spec;if(!s.spec.equals(effective)){s.spec=effective;s.linearColor=effective.linearColor();s.invalid=true;w.enqueue(s);}}
+        else{s.local=spec;if(!s.spec.equals(effective)){s.spec=effective;s.linearColor=effective.linearColor();w.invalidate(s,true);}}
     }
     public static void remove(ServerLevel level,BlockPos pos){
         WorldLights w=existing(level);if(w==null)return;
@@ -72,7 +73,8 @@ public final class WorldLights {
         w.publish();
     }
     public static boolean nearby(ServerLevel level,BlockPos pos){WorldLights w=existing(level);return w!=null&&w.sourceIndex.containsKey(LightField.section(pos));}
-    public static void changed(ServerLevel level,BlockPos pos){WorldLights w=existing(level);if(w!=null&&w.sourceIndex.containsKey(LightField.section(pos)))w.changes.add(pos.immutable());}
+    public static void changed(ServerLevel level,BlockPos pos){changed(level,pos,true);}
+    public static void changed(ServerLevel level,BlockPos pos,boolean discard){WorldLights w=existing(level);if(w!=null&&w.sourceIndex.containsKey(LightField.section(pos)))w.changes.add(new Mutation(pos.immutable(),discard));}
     public static void chunkLoad(ChunkEvent.Load event){
         if(event.getLevel() instanceof ServerLevel level){WorldLights w=existing(level);if(w!=null)w.chunks.add(event.getChunk().getPos());}
     }
@@ -131,9 +133,24 @@ public final class WorldLights {
                 }
     }
     private void enqueue(Source s){if(!s.queued){s.queued=true;queue.addLast(s);}}
+    private void invalidate(Source s,boolean discard){s.invalid=true;s.discardPublished|=discard;enqueue(s);}
+    private void resetBuild(Source s){
+        s.pendingDirect=Map.of();s.building=new HashMap<>();s.writable.clear();s.cursor=0;s.phase=0;s.bounce=0;releaseGrid(s);
+    }
     private void withdraw(Source s){
-        dirtySections.addAll(s.complete.keySet());s.complete=Map.of();s.direct=Map.of();
-        s.building=new HashMap<>();s.writable.clear();s.cursor=0;s.phase=0;s.bounce=0;releaseGrid(s);
+        dirtySections.addAll(s.complete.keySet());dirtySections.addAll(s.direct.keySet());s.complete=Map.of();s.direct=Map.of();
+        s.retaining=false;resetBuild(s);
+    }
+    private void restart(Source s){
+        if(s.discardPublished||!s.spec.emitting())withdraw(s);
+        else{resetBuild(s);s.retaining=!s.complete.isEmpty();}
+        s.invalid=false;s.discardPublished=false;
+    }
+    private void commitBuild(Source s){
+        dirtySections.addAll(s.complete.keySet());dirtySections.addAll(s.direct.keySet());
+        s.complete=Map.copyOf(s.building);s.direct=s.pendingDirect;
+        dirtySections.addAll(s.complete.keySet());dirtySections.addAll(s.direct.keySet());
+        s.retaining=false;s.pendingDirect=Map.of();s.building=new HashMap<>();s.writable.clear();releaseGrid(s);
     }
     private void releaseGrid(Source s){
         if(s.grid!=null){activeGrids--;s.grid=null;s.incoming=null;s.next=null;}
@@ -143,15 +160,15 @@ public final class WorldLights {
         settings=GlobalLights.get(level);
         if(settingsRevision!=settings.revision()){
             settingsRevision=settings.revision();giBounces=settings.bounces();shadowSamples=settings.shadowSamples();
-            for(Source s:sources.values()){s.spec=settings.apply(s.local);s.linearColor=s.spec.linearColor();s.invalid=true;enqueue(s);}
+            for(Source s:sources.values()){s.spec=settings.apply(s.local);s.linearColor=s.spec.linearColor();invalidate(s,true);}
         }
         // Coalesce all mutations before any raycasting. No world access from a lighting worker.
-        for(BlockPos p;(p=changes.poll())!=null;)invalidatedSections.add(LightField.section(p));
-        for(long key:invalidatedSections){Set<Source> affected=sourceIndex.get(key);if(affected!=null)for(Source s:affected){s.invalid=true;enqueue(s);}}
+        for(Mutation m;(m=changes.poll())!=null;)invalidatedSections.merge(LightField.section(m.pos()),m.discard(),(a,b)->a||b);
+        for(var e:invalidatedSections.entrySet()){Set<Source> affected=sourceIndex.get(e.getKey());if(affected!=null)for(Source s:affected)invalidate(s,e.getValue());}
         invalidatedSections.clear();
         for(ChunkPos c;(c=chunks.poll())!=null;){
             for(Source s:sources.values())if(s.pos.getX()+RADIUS>=c.getMinBlockX()&&s.pos.getX()-RADIUS<=c.getMaxBlockX()
-                &&s.pos.getZ()+RADIUS>=c.getMinBlockZ()&&s.pos.getZ()-RADIUS<=c.getMaxBlockZ()){s.invalid=true;enqueue(s);}
+                &&s.pos.getZ()+RADIUS>=c.getMinBlockZ()&&s.pos.getZ()-RADIUS<=c.getMaxBlockZ()){invalidate(s,true);}
         }
         for(var it=sources.values().iterator();it.hasNext();){
             Source s=it.next();
@@ -159,8 +176,8 @@ public final class WorldLights {
             BlockState state=level.getBlockState(s.pos);
             if(!state.is(IndustrialLight.PROBE.get())){index(s,false);withdraw(s);queue.remove(s);it.remove();continue;}
             int power=state.getValue(ProbeLamp.POWER);
-            if(s.local.power()!=power){s.local=new LampSpec(power,s.local.color(),s.local.range(),s.local.beam());s.spec=settings.apply(s.local);s.invalid=true;enqueue(s);}
-            if(s.invalid){withdraw(s);s.invalid=false;}
+            if(s.local.power()!=power){s.local=new LampSpec(power,s.local.color(),s.local.range(),s.local.beam());s.spec=settings.apply(s.local);invalidate(s,true);}
+            if(s.invalid)restart(s);
         }
         int remaining=BUDGET;
         long start=System.nanoTime();
@@ -174,7 +191,7 @@ public final class WorldLights {
             int batch=Math.min(64,remaining);
             for(int i=0;i<batch&&s.phase<4;i++){step(level,s);solvedCells++;remaining--;if(s.phase==1&&s.grid==null)break;}
             if(s.phase<4)enqueue(s);
-            else {s.complete=Map.copyOf(s.building);s.building=new HashMap<>();s.writable.clear();releaseGrid(s);dirtySections.addAll(s.complete.keySet());}
+            else commitBuild(s);
         }
         solverMs=(System.nanoTime()-start)/1e6;
         publish();
@@ -185,11 +202,14 @@ public final class WorldLights {
             solve(level,s,DIRECT_CELLS[s.cursor++]);
             if(s.cursor==DIRECT_CELLS.length){
                 s.cursor=0;s.phase=giBounces==0||s.building.isEmpty()?4:1;
-                s.direct=Map.copyOf(s.building);
-                if(s.phase==1){
-                    // Publish direct light before GI. Future writes clone shared section arrays.
-                    s.complete=Map.copyOf(s.building);dirtySections.addAll(s.complete.keySet());s.writable.clear();
+                s.pendingDirect=Map.copyOf(s.building);
+                if(s.phase==1&&!s.retaining){
+                    // Initial/unsafe rebuilds still publish direct light early.
+                    dirtySections.addAll(s.complete.keySet());dirtySections.addAll(s.direct.keySet());
+                    s.direct=s.pendingDirect;s.complete=s.pendingDirect;dirtySections.addAll(s.complete.keySet());
                 }
+                // Future GI writes must clone arrays shared by pendingDirect as well.
+                s.writable.clear();
             }
             return;
         }

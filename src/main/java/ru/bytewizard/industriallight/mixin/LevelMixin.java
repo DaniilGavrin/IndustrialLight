@@ -30,6 +30,11 @@ public abstract class LevelMixin {
             // Growing crops and other non-colliding state updates do not alter this light model.
             if(oldShape.get().isEmpty()&&shape.isEmpty())return;
             if(previous==current&&oldShape.get()==shape)return;
+            // Removing a colliding obstacle cannot introduce a new blocker. Keep the last
+            // committed light while rebuilding; old diffuse reflection may briefly persist.
+            if(!oldShape.get().isEmpty()&&current.isAir()&&!previous.is(ru.bytewizard.industriallight.IndustrialLight.PROBE.get())){
+                WorldLights.changed(server,pos,false);return;
+            }
         }
         WorldLights.changed(server,pos);
     }
