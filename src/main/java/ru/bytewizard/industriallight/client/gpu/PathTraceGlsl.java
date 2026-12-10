@@ -12,7 +12,7 @@ final class PathTraceGlsl {
         struct Hit { vec3 p; vec3 n; vec3 transmission; uint material; ivec3 cell; float distance; };
         bool hitVoxel(vec3 origin,vec3 direction,out Hit hit){
             ivec3 cell=ivec3(floor(origin));
-            if(kind(materialAt(cell))!=0u)return false;
+            if(!emptyPoint(origin))return false;
             ivec3 s=ivec3(sign(direction));
             vec3 delta=1.0/max(abs(direction),vec3(1e-6));
             vec3 next=abs(vec3(cell)+vec3(max(s,ivec3(0)))-origin)*delta;
@@ -20,6 +20,13 @@ final class PathTraceGlsl {
             if(abs(direction.y)<1e-6)next.y=1e8;
             if(abs(direction.z)<1e-6)next.z=1e8;
             vec3 transmission=vec3(1);
+            uint initial=materialAt(cell);
+            if(fixture(initial)){
+                float t;vec3 n;
+                if(fixtureHit(initial,cell,origin,direction,0.0,min(rayRange,min(next.x,min(next.y,next.z))),t,n)){
+                    hit.p=origin+direction*t;hit.n=n;hit.cell=cell;hit.material=initial;hit.transmission=transmission;hit.distance=t;return true;
+                }
+            }
             for(int i=0;i<32;i++){
                 float t;vec3 n;
                 if(next.x<=next.y&&next.x<=next.z){t=next.x;next.x+=delta.x;cell.x+=s.x;n=vec3(-s.x,0,0);}
@@ -29,6 +36,11 @@ final class PathTraceGlsl {
                 uint material=materialAt(cell),k=kind(material);
                 if(k==2u)return false;
                 if(k==3u){transmission*=glassFilter(material);continue;}
+                if(fixture(material)){
+                    float hitT;vec3 hitN;
+                    if(!fixtureHit(material,cell,origin,direction,t,min(rayRange,min(next.x,min(next.y,next.z))),hitT,hitN))continue;
+                    t=hitT;n=hitN;
+                }
                 if(k==1u){
                     hit.p=origin+direction*t;hit.n=n;hit.cell=cell;hit.material=material;
                     hit.transmission=transmission;hit.distance=t;return true;
@@ -78,7 +90,7 @@ final class PathTraceGlsl {
                 if(max(throughput.r,max(throughput.g,throughput.b))<.005)return vec3(0);
                 Hit hit;if(!hitVoxel(origin,dir,hit))return vec3(0);
                 throughput*=hit.transmission;
-                if(fixture(hit.material))return throughput*cellLight(hit.cell+ivec3(0,-1,0)).rgb;
+                if(fixture(hit.material))return throughput*fixtureEmission(hit.material,hit.cell,hit.p,hit.n);
                 m=materialSample(hit.material,hit.cell,hit.p,hit.n);
                 origin=hit.p+hit.n*.012;n=hit.n;view=-dir;
                 // The server cache already includes diffuse GI. Use it once as the terminal radiance,

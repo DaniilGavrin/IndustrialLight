@@ -57,11 +57,9 @@ final class SurfaceShader {
             }
             if(!validPosition(p))return;
             vec3 n=fastNormal(pixel,d,p,dx,dy,hasGeometry!=0);
-            if(dot(n,n)<0.5){
-                if(hasBloom!=0)result=vec4(toSrgb(toLinear(base.rgb)+bloomAt(pixel)),base.a);
-                return;
-            }
+            bool normalValid=dot(n,n)>=.5;
             vec3 surface=p+cameraLocal;
+            if(!normalValid&&(surfaceMode==4||surfaceMode==5))return;
             if(surfaceMode==5){result=vec4(n*0.5+0.5,base.a);return;}
             if(surfaceMode==4){
                 uint material=materialAt(ivec3(floor(surface-n*0.12)));
@@ -73,14 +71,14 @@ final class SurfaceShader {
                 if(exact.a>0.0)result=vec4(mix(base.rgb,vec3(exact.a,.22+.65*exact.a,.05),.72),base.a);
                 return;
             }
-            vec4 lighting=faceLight(surface,n,hasGeometry!=0);
+            vec4 lighting=normalValid?faceLight(surface,n,hasGeometry!=0):fallbackLight(surface,p);
             float peak=max(lighting.r,max(lighting.g,lighting.b));
-            ivec3 block=ivec3(floor(surface-n*.12));
+            ivec3 block=ivec3(floor(surface-n*.02));
             uint material=hasGeometry!=0?materialAt(block):0u;
-            vec3 emitter=fixture(material)?cellLight(block+ivec3(0,-1,0)).rgb:vec3(0);
+            vec3 emitter=normalValid?fixtureEmission(material,block,surface,n):vec3(0);
             float e=max(emitter.r,max(emitter.g,emitter.b));
             vec3 extra=vec3(0);
-            if(hasEffects!=0)extra+=upsample(pixel,length(p),n,signature(material));
+            if(hasEffects!=0&&normalValid)extra+=upsample(pixel,length(p),n,signature(material));
             if(hasBloom!=0)extra+=bloomAt(pixel);
             if(peak<=0.0&&e<=0.0&&max(extra.r,max(extra.g,extra.b))<=0.0)return;
             vec3 linear=toLinear(base.rgb);
@@ -89,6 +87,13 @@ final class SurfaceShader {
                 vec3 chroma=lighting.rgb/peak;
                 float tint=0.78*smoothstep(0.0,0.48,peak);
                 linear*=mix(vec3(1),chroma,tint)*(vec3(1)+lighting.rgb*0.35);
+                // The vanilla scene already contains scalar light. Correct only missing
+                // radiance using the actual server field and a bounded material albedo estimate.
+                // No ambient floor: a zero field remains exactly the original scene.
+                if(normalValid&&kind(material)==1u&&!fixture(material)){
+                    vec3 diffuse=linearAlbedo(material)*lighting.rgb*.24;
+                    linear=max(linear,diffuse);
+                }
             }
             if(e>0.0){
                 // Preserve base fixture detail instead of replacing its entire face with a flat RGB value.

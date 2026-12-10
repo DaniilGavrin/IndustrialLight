@@ -117,18 +117,22 @@ final class SurfaceGeometryGlsl {
             vec4 lu=cellLight(anchor+u),lv=cellLight(anchor+v),ld=cellLight(anchor+u+v);
             if(max(max(nearest.a,lu.a),max(lv.a,ld.a))<=0.0)return vec4(0);
             if(!freeCell(anchor))return nearest;
-            bool okU=(lu.a>0.0||ld.a>0.0)&&freeCell(anchor+u);
-            bool okV=(lv.a>0.0||ld.a>0.0)&&freeCell(anchor+v);
-            if(!okU)lu=vec4(0);if(!okV)lv=vec4(0);
-            if(ld.a>0.0&&(!okU||!okV||!freeCell(anchor+u+v)))ld=vec4(0);
-            return mix(mix(nearest,lu,wu),mix(lv,ld,wu),wv);
+            bool okU=freeCell(anchor+u),okV=freeCell(anchor+v);
+            bool okD=okU&&okV&&freeCell(anchor+u+v);
+            // Solid/unknown taps are invalid, not black light samples. Real free dark taps
+            // still contribute their zero. Normalize the remaining weights at geometry edges.
+            float a0=(1.0-wu)*(1.0-wv),a1=okU?wu*(1.0-wv):0.0;
+            float a2=okV?(1.0-wu)*wv:0.0,a3=okD?wu*wv:0.0;
+            return (nearest*a0+lu*a1+lv*a2+ld*a3)/max(a0+a1+a2+a3,.001);
         }
-        bool fixture(uint material){return (material>>24u)==1u;}
         vec3 fixtureLight(vec3 surface,vec3 normal){
-            ivec3 block=ivec3(floor(surface-normal*0.12));
-            uint m=materialAt(block);
-            if(!fixture(m))return vec3(0);
-            return cellLight(block+ivec3(0,-1,0)).rgb;
+            ivec3 block=ivec3(floor(surface-normal*.02));
+            return fixtureEmission(materialAt(block),block,surface,normal);
+        }
+        vec4 fallbackLight(vec3 surface,vec3 p){
+            vec3 q=surface-normalize(p)*.035;
+            // Do not sample through opaque or unknown geometry, even at a broken depth edge.
+            return emptyPoint(q)?sampleField(q):vec4(0);
         }
         vec3 toLinear(vec3 c){
             c=max(c,vec3(0));

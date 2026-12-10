@@ -62,7 +62,7 @@ final class EffectsShader {
                 vec3 p=cameraLocal+dir*(float(i)+jitter)*ds;
                 uint k=kind(materialAt(ivec3(floor(p))));
                 if(k==3u)continue;
-                if(k!=0u)break;
+                if(k!=0u&&!emptyPoint(p))break;
                 sum+=sampleField(p).rgb*transmittance*(1.0-extinction);
                 transmittance*=extinction;
             }
@@ -130,7 +130,7 @@ final class EffectsShader {
             vec3 n=verifiedNormal(p,normalAt(pixel,d,p),true);
             if(dot(n,n)<.5)return;
             vec3 surface=p+cameraLocal;
-            ivec3 materialCell=ivec3(floor(surface-n*.12));
+            ivec3 materialCell=ivec3(floor(surface-n*.02));
             uint material=materialAt(materialCell);
             vec4 lighting=faceLight(surface,n,true);
             float sig=signature(material);
