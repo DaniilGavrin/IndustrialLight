@@ -31,6 +31,7 @@ public final class WorldLights {
     private final LightField field=new LightField();
     private final Map<BlockPos,Source> sources=new LinkedHashMap<>();
     private final Map<Long,int[]> merged=new HashMap<>();
+    private final Map<Long,int[]> directMerged=new HashMap<>();
     private final Set<Long> dirtySections=new HashSet<>();
     private final ArrayDeque<Source> queue=new ArrayDeque<>();
     private final ConcurrentLinkedQueue<BlockPos> changes=new ConcurrentLinkedQueue<>();
@@ -50,7 +51,7 @@ public final class WorldLights {
         int[] incoming,next;
         final Set<Long> writable=new HashSet<>();
         boolean queued,invalid=true;
-        Map<Long,int[]> complete=Map.of(),building=new HashMap<>();
+        Map<Long,int[]> complete=Map.of(),direct=Map.of(),building=new HashMap<>();
         Source(BlockPos p,LampSpec spec){pos=p.immutable();this.spec=spec;linearColor=spec.linearColor();}
     }
     private WorldLights(){}
@@ -82,9 +83,14 @@ public final class WorldLights {
         if(event.getLevel() instanceof ServerLevel level){WorldLights w=existing(level);if(w!=null)w.update(level);}
     }
     public static int sample(ServerLevel level,BlockPos pos){WorldLights w=existing(level);return w==null?0:w.field.sample(pos);}
+    public static int sampleDirect(ServerLevel level,BlockPos pos){
+        WorldLights w=existing(level);if(w==null)return 0;
+        int[] section=w.directMerged.get(LightField.section(pos));return section==null?0:section[LightField.index(pos)];
+    }
+    public static void forgetPlayer(java.util.UUID player){synchronized(WORLDS){for(WorldLights w:WORLDS.values())w.sync.forget(player);}}
     public static String stats(ServerLevel level){
         WorldLights w=existing(level);
-        return w==null?"sources=0, pending=0, sections=0":"sources="+w.sources.size()+", pending="+w.queue.size()+", sections="+w.field.sections()+", GI bounces="+GI_BOUNCES+", active grids="+w.activeGrids+", processed cells="+w.solvedCells+", solver ms="+String.format(java.util.Locale.ROOT,"%.3f",w.solverMs);
+        return w==null?"sources=0, pending=0, sections=0":"sources="+w.sources.size()+", pending="+w.queue.size()+", sections="+w.field.sections()+", GI bounces="+GI_BOUNCES+", active grids="+w.activeGrids+", processed cells="+w.solvedCells+", solver ms="+String.format(java.util.Locale.ROOT,"%.3f",w.solverMs)+", "+w.sync.stats();
     }
     private void bind(ServerLevel level){
         if(bound)return;
@@ -104,7 +110,7 @@ public final class WorldLights {
     }
     private void enqueue(Source s){if(!s.queued){s.queued=true;queue.addLast(s);}}
     private void withdraw(Source s){
-        dirtySections.addAll(s.complete.keySet());s.complete=Map.of();
+        dirtySections.addAll(s.complete.keySet());s.complete=Map.of();s.direct=Map.of();
         s.building=new HashMap<>();s.writable.clear();s.cursor=0;s.phase=0;s.bounce=0;releaseGrid(s);
     }
     private void releaseGrid(Source s){
@@ -152,6 +158,7 @@ public final class WorldLights {
             solve(level,s,DIRECT_CELLS[s.cursor++]);
             if(s.cursor==DIRECT_CELLS.length){
                 s.cursor=0;s.phase=GI_BOUNCES==0||s.building.isEmpty()?4:1;
+                s.direct=Map.copyOf(s.building);
                 if(s.phase==1){
                     // Publish direct light before GI. Future writes clone shared section arrays.
                     s.complete=Map.copyOf(s.building);dirtySections.addAll(s.complete.keySet());s.writable.clear();
@@ -206,12 +213,15 @@ public final class WorldLights {
     private void publish(){
         if(dirtySections.isEmpty())return;
         for(long section:dirtySections){
-            int[] out=null;
+            int[] out=null,directOut=null;
             for(Source s:sourceIndex.getOrDefault(section,Set.of())){
+                int[] direct=s.direct.get(section);
+                if(direct!=null){if(directOut==null)directOut=direct.clone();else for(int i=0;i<4096;i++)directOut[i]=LightMath.add(directOut[i],direct[i]);}
                 int[] data=s.complete.get(section);if(data==null)continue;
                 if(out==null)out=data.clone();
                 else for(int i=0;i<4096;i++)out[i]=LightMath.add(out[i],data[i]);
             }
+            if(directOut==null)directMerged.remove(section);else if(!Arrays.equals(directMerged.get(section),directOut))directMerged.put(section,directOut);
             if(out==null)merged.remove(section);else if(!Arrays.equals(merged.get(section),out))merged.put(section,out);
         }
         dirtySections.clear();field.publish(merged);

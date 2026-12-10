@@ -41,6 +41,14 @@ public final class LightMathCheck {
         check(Math.abs(LightMath.exitCell(-.5,.5,.5,-4,0,0,-2,0,0)-.375)<1e-9,"negative voxel exit");
         grid.material[receiver]=0;grid.material[adj]=0x03ffffff;
         check(LightMath.level(grid.gather(receiver,grid.direct,6))>0,"transparent bounce path");
-        System.out.println("LightMath, BounceGrid, VolumeLayout, LampSpec and transmission checks passed");
+        int[] cells=new int[4096];java.util.Arrays.fill(cells,100,150,white);
+        var runs=ru.bytewizard.industriallight.network.SectionRuns.encode(cells);
+        check(runs.length==6&&ru.bytewizard.industriallight.network.SectionRuns.useRle(runs.length/2),"sparse RLE");
+        check(java.util.Arrays.equals(cells,ru.bytewizard.industriallight.network.SectionRuns.decode(runs)),"RLE round trip");
+        for(int i=0;i<cells.length;i++)cells[i]=(i&1)==0?white:0;
+        check(!ru.bytewizard.industriallight.network.SectionRuns.useRle(ru.bytewizard.industriallight.network.SectionRuns.runs(cells)),"dense fallback");
+        boolean rejected=false;try{ru.bytewizard.industriallight.network.SectionRuns.decode(new int[]{4097,0});}catch(IllegalArgumentException ex){rejected=true;}
+        check(rejected,"malformed RLE rejected");
+        System.out.println("LightMath, BounceGrid, VolumeLayout, LampSpec, transmission and SectionRuns checks passed");
     }
 }

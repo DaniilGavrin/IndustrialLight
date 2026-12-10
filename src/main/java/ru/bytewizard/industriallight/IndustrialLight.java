@@ -38,5 +38,8 @@ public final class IndustrialLight {
         NeoForge.EVENT_BUS.addListener(WorldLights::chunkUnload);
         NeoForge.EVENT_BUS.addListener(WorldLights::levelUnload);
         NeoForge.EVENT_BUS.addListener(LightCommands::register);
+        NeoForge.EVENT_BUS.addListener((net.neoforged.neoforge.event.entity.player.PlayerEvent.PlayerChangedDimensionEvent e)->WorldLights.forgetPlayer(e.getEntity().getUUID()));
+        NeoForge.EVENT_BUS.addListener((net.neoforged.neoforge.event.entity.player.PlayerEvent.PlayerLoggedOutEvent e)->WorldLights.forgetPlayer(e.getEntity().getUUID()));
+        NeoForge.EVENT_BUS.addListener((net.neoforged.neoforge.event.entity.player.PlayerEvent.PlayerRespawnEvent e)->WorldLights.forgetPlayer(e.getEntity().getUUID()));
     }
 }

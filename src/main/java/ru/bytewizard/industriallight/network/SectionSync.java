@@ -14,6 +14,18 @@ public final class SectionSync {
         State(ServerPlayer p){player=p;}
     }
     private final Map<UUID,State> players=new HashMap<>();
+    private long sentSections,removedSections,rawCellBytes,encodedCellBytes;
+    public void forget(UUID id){players.remove(id);}
+    public String stats(){return "sync sent="+sentSections+", removed="+removedSections+", cell bytes="+encodedCellBytes+"/"+rawCellBytes;}
+    private void count(int[] data){
+        sentSections++;rawCellBytes+=SectionRuns.SIZE*4L;
+        int runs=SectionRuns.runs(data);
+        if(SectionRuns.useRle(runs)){
+            int[] pairs=SectionRuns.encode(data);long bytes=runs<128?1:2;
+            for(int i=0;i<pairs.length;i+=2)bytes+=4+(pairs[i]<128?1:2);
+            encodedCellBytes+=bytes+1;
+        }else encodedCellBytes+=SectionRuns.SIZE*4L+1;
+    }
     private static boolean near(ServerPlayer p,long k){
         return Math.abs(SectionPos.x(k)-(p.getBlockX()>>4))<=RADIUS
             &&Math.abs(SectionPos.z(k)-(p.getBlockZ()>>4))<=RADIUS
@@ -34,7 +46,7 @@ public final class SectionSync {
             for(var it=s.sent.entrySet().iterator();it.hasNext()&&budget>0;){
                 var e=it.next();
                 if(!near(p,e.getKey())||!sections.containsKey(e.getKey())){
-                    PacketDistributor.sendToPlayer(p,new SectionPacket(dim,e.getKey(),null,false));it.remove();budget--;
+                    PacketDistributor.sendToPlayer(p,new SectionPacket(dim,e.getKey(),null,false));it.remove();removedSections++;budget--;
                 }
             }
             if(budget==0)continue;
@@ -46,7 +58,7 @@ public final class SectionSync {
             }));
             for(long k:pending){
                 if(budget--<=0)break;
-                int[] data=sections.get(k);PacketDistributor.sendToPlayer(p,new SectionPacket(dim,k,data,false));s.sent.put(k,data);
+                int[] data=sections.get(k);PacketDistributor.sendToPlayer(p,new SectionPacket(dim,k,data,false));s.sent.put(k,data);count(data);
             }
         }
         players.keySet().retainAll(active);

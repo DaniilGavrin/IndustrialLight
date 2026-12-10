@@ -34,9 +34,9 @@ final class LightCommands {
             .then(Commands.literal("sample").then(Commands.argument("pos",BlockPosArgument.blockPos()).executes(c->{
                 BlockPos pos=BlockPosArgument.getLoadedBlockPos(c,"pos");
                 var level=c.getSource().getLevel();
-                int value=WorldLights.sample(level,pos);
+                int value=WorldLights.sample(level,pos),direct=WorldLights.sampleDirect(level,pos);
                 int block=level.getBrightness(LightLayer.BLOCK,pos),raw=level.getRawBrightness(pos,0);
-                c.getSource().sendSuccess(()->Component.literal("Industrial="+LightMath.level(value)+", block="+block+", raw="+raw+", RGB="+String.format("%06X",value&0xffffff)),false);
+                c.getSource().sendSuccess(()->Component.literal("Industrial="+LightMath.level(value)+", block="+block+", raw="+raw+", RGB="+String.format("%06X",value&0xffffff)+", direct="+LightMath.level(direct)+", direct RGB="+String.format("%06X",direct&0xffffff)+", bounce delta="+(LightMath.level(value)-LightMath.level(direct))),false);
                 return LightMath.level(value);
             })))
             .then(Commands.literal("lamp").then(Commands.argument("pos",BlockPosArgument.blockPos())
