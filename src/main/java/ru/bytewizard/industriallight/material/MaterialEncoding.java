@@ -20,8 +20,19 @@ public final class MaterialEncoding {
         int rgb=state.getMapColor(level,pos).col&0xffffff;
         return 0x03000000|(rgb==0?0xffffff:rgb);
     }
+    public static boolean fixture(int value){
+        int high=value>>>24;return high>=1&&high<=45&&(high&3)==1;
+    }
     public static int encode(BlockGetter level,BlockPos pos,BlockState state){
-        if(state.is(ru.bytewizard.industriallight.IndustrialLight.PROBE.get()))return 0x01ffffff;
+        if(state.is(ru.bytewizard.industriallight.IndustrialLight.PROBE.get())){
+            if(!(level instanceof net.minecraft.world.level.Level l)||!l.isClientSide)return 0xc9303038;
+            var facing=state.getValue(ru.bytewizard.industriallight.ProbeLamp.FACING);
+            int axis=facing.getAxis()==net.minecraft.core.Direction.Axis.X?0:1;
+            int reversed=facing==net.minecraft.core.Direction.WEST||facing==net.minecraft.core.Direction.NORTH?1:0;
+            int part=!state.getValue(ru.bytewizard.industriallight.ProbeLamp.LINKED)?0:ru.bytewizard.industriallight.ProbeLamp.tail(state)?2:1;
+            int rgb=level.getBlockEntity(pos) instanceof ru.bytewizard.industriallight.ProbeLampEntity entity?entity.visualRgb():0;
+            return ((1+4*(axis+2*reversed+4*part))<<24)|rgb;
+        }
         if(state.is(TRANSMISSIVE))return transmission(level,pos,state);
         if(state.isAir()||state.getCollisionShape(level,pos).isEmpty())return 0;
         int rgb=state.getMapColor(level,pos).col&0xffffff;

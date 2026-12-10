@@ -1,6 +1,7 @@
 package ru.bytewizard.industriallight.light;
 
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.*;
 import net.minecraft.world.level.block.state.BlockState;
@@ -18,11 +19,12 @@ import java.util.concurrent.ConcurrentLinkedQueue;
  */
 public final class WorldLights {
     public static final int RADIUS=16;
-    private static final int BUDGET=Math.max(128,Math.min(8192,Integer.getInteger("industriallight.cellsPerTick",2048))), SIZE=2*RADIUS+1, CELLS=SIZE*SIZE*RADIUS;
+    private static final int BUDGET=Math.max(128,Math.min(8192,Integer.getInteger("industriallight.cellsPerTick",2048))), GRID_RADIUS=RADIUS+1, SIZE=2*GRID_RADIUS+1, CELLS=SIZE*SIZE*(RADIUS+1);
     private static final long TIME_BUDGET=Math.max(1,Math.min(10,Integer.getInteger("industriallight.solverMillis",3)))*1_000_000L;
     private static final int[] DIRECT_CELLS=java.util.stream.IntStream.range(0,CELLS).filter(n->{
-        int dx=n%SIZE-RADIUS,dz=n/SIZE%SIZE-RADIUS,dy=n/(SIZE*SIZE)+1;
-        return LightMath.pack(LightMath.intensity(dx,dy-.49,dz,15,RADIUS,170),0xffffff)!=0;
+        int dx=n%SIZE-GRID_RADIUS,dz=n/SIZE%SIZE-GRID_RADIUS,dy=n/(SIZE*SIZE);
+        double x=Math.max(0,Math.abs(dx)-1.4),z=Math.max(0,Math.abs(dz)-1.4),down=dy+FixtureOptics.ORIGIN-.5;
+        return x*x+z*z+down*down<RADIUS*RADIUS;
     }).toArray();
     private int giBounces=1,shadowSamples=1;
     private long settingsRevision=Long.MIN_VALUE;
@@ -50,6 +52,8 @@ public final class WorldLights {
         final BlockPos pos;
         int cursor,phase,bounce,linearColor;
         LampSpec spec,local;
+        Direction facing=Direction.EAST;
+        boolean extended;
         BounceGrid grid;
         int[] incoming,next;
         final Set<Long> writable=new HashSet<>();
@@ -124,9 +128,9 @@ public final class WorldLights {
         bound=true;
     }
     private void index(Source s,boolean add){
-        for(int x=(s.pos.getX()-RADIUS)>>4;x<=(s.pos.getX()+RADIUS)>>4;x++)
+        for(int x=(s.pos.getX()-GRID_RADIUS)>>4;x<=(s.pos.getX()+GRID_RADIUS)>>4;x++)
             for(int y=(s.pos.getY()-RADIUS)>>4;y<=(s.pos.getY()+GI_ABOVE)>>4;y++)
-                for(int z=(s.pos.getZ()-RADIUS)>>4;z<=(s.pos.getZ()+RADIUS)>>4;z++){
+                for(int z=(s.pos.getZ()-GRID_RADIUS)>>4;z<=(s.pos.getZ()+GRID_RADIUS)>>4;z++){
                     long key=net.minecraft.core.SectionPos.asLong(x,y,z);
                     if(add)sourceIndex.computeIfAbsent(key,k->new HashSet<>()).add(s);
                     else {Set<Source> set=sourceIndex.get(key);if(set!=null){set.remove(s);if(set.isEmpty())sourceIndex.remove(key);}}
@@ -175,16 +179,22 @@ public final class WorldLights {
         for(var e:invalidatedSections.entrySet()){Set<Source> affected=sourceIndex.get(e.getKey());if(affected!=null)for(Source s:affected)invalidate(s,e.getValue());}
         invalidatedSections.clear();
         for(ChunkPos c;(c=chunks.poll())!=null;){
-            for(Source s:sources.values())if(s.pos.getX()+RADIUS>=c.getMinBlockX()&&s.pos.getX()-RADIUS<=c.getMaxBlockX()
-                &&s.pos.getZ()+RADIUS>=c.getMinBlockZ()&&s.pos.getZ()-RADIUS<=c.getMaxBlockZ()){invalidate(s,true);}
+            for(Source s:sources.values())if(s.pos.getX()+GRID_RADIUS>=c.getMinBlockX()&&s.pos.getX()-GRID_RADIUS<=c.getMaxBlockX()
+                &&s.pos.getZ()+GRID_RADIUS>=c.getMinBlockZ()&&s.pos.getZ()-GRID_RADIUS<=c.getMaxBlockZ()){invalidate(s,true);}
         }
         for(var it=sources.values().iterator();it.hasNext();){
             Source s=it.next();
             if(!level.hasChunkAt(s.pos)){index(s,false);withdraw(s);queue.remove(s);it.remove();continue;}
             BlockState state=level.getBlockState(s.pos);
-            if(!state.is(IndustrialLight.PROBE.get())){index(s,false);withdraw(s);queue.remove(s);it.remove();continue;}
+            if(!state.is(IndustrialLight.PROBE.get())||ProbeLamp.tail(state)){index(s,false);withdraw(s);queue.remove(s);it.remove();continue;}
+            Direction facing=state.getValue(ProbeLamp.FACING);
+            BlockPos other=s.pos.relative(facing);
+            boolean extended=state.getValue(ProbeLamp.LINKED)&&level.hasChunkAt(other)&&ProbeLamp.matched(state,level.getBlockState(other));
+            if(s.facing!=facing||s.extended!=extended){s.facing=facing;s.extended=extended;invalidate(s,true);}
             int power=state.getValue(ProbeLamp.POWER);
             if(s.local.power()!=power){s.local=new LampSpec(power,s.local.color(),s.local.range(),s.local.beam());s.spec=settings.apply(s.local);invalidate(s,true);}
+            if(level.getBlockEntity(s.pos) instanceof ru.bytewizard.industriallight.ProbeLampEntity entity)entity.visual(level,s.spec);
+            if(extended&&level.getBlockEntity(other) instanceof ru.bytewizard.industriallight.ProbeLampEntity tail)tail.visual(level,s.spec);
             if(s.invalid)restart(s);
         }
         int remaining=BUDGET;
@@ -221,7 +231,7 @@ public final class WorldLights {
             }
             return;
         }
-        int n=s.cursor++,dx=n%SIZE-RADIUS,dz=n/SIZE%SIZE-RADIUS,dy=n/(SIZE*SIZE)-GI_ABOVE;
+        int n=s.cursor++,dx=n%SIZE-GRID_RADIUS,dz=n/SIZE%SIZE-GRID_RADIUS,dy=n/(SIZE*SIZE)-GI_ABOVE;
         BlockPos target=s.pos.offset(dx,-dy,dz);
         if(s.phase==1){
             if(!level.isOutsideBuildHeight(target)&&level.hasChunkAt(target)){
@@ -233,7 +243,9 @@ public final class WorldLights {
             if(s.cursor==GRID_CELLS){s.phase=2;s.cursor=0;s.incoming=s.grid.direct;s.next=new int[GRID_CELLS];}
         }else if(s.phase==2){
             // Same bounded source volume as direct illumination. No lighting through unknown chunks.
-            if(dx*dx+dz*dz+dy*dy<=s.spec.range()*s.spec.range())s.next[n]=s.grid.gather(n,s.incoming,GI_RANGE);
+            int dist=dx*dx+dz*dz+dy*dy;
+            if(s.extended){int x=dx-s.facing.getStepX(),z=dz-s.facing.getStepZ();dist=Math.min(dist,x*x+z*z+dy*dy);}
+            if(dist<=s.spec.range()*s.spec.range())s.next[n]=s.grid.gather(n,s.incoming,GI_RANGE);
             if(s.cursor==GRID_CELLS){s.phase=3;s.cursor=0;}
         }else if(s.phase==3){
             int v=s.next[n];
@@ -250,26 +262,32 @@ public final class WorldLights {
         }
     }
     private void solve(ServerLevel level,Source s,int n){
-        int dx=n%SIZE-RADIUS,dz=(n/SIZE)%SIZE-RADIUS,dy=n/(SIZE*SIZE)+1;
-        double intensity=LightMath.intensity(dx,dy-.49,dz,s.spec.power(),s.spec.range(),s.spec.beam());
-        int packed=LightMath.pack(intensity,s.linearColor);if(packed==0)return;
+        int dx=n%SIZE-GRID_RADIUS,dz=(n/SIZE)%SIZE-GRID_RADIUS,dy=n/(SIZE*SIZE);
         BlockPos target=s.pos.offset(dx,-dy,dz);
         if(level.isOutsideBuildHeight(target)||!loaded(level,s.pos,target))return;
-        Vec3 start=Vec3.atBottomCenterOf(s.pos).add(0,-.01,0),end=Vec3.atCenterOf(target);
-        if(shadowSamples==1)packed=RayTransmission.trace(level,start,end,packed);
-        else{
-            // Five deterministic emitter samples on the underside of the actual block.
-            int r=0,g=0,b=0;
-            for(int i=0;i<5;i++){
-                double ox=i==0?0:i==1||i==2?-.31:.31;
-                double oz=i==0?0:i==1||i==3?-.31:.31;
-                int v=RayTransmission.trace(level,start.add(ox,0,oz),end,packed);
-                r+=(v>>>16)&255;g+=(v>>>8)&255;b+=v&255;
-            }
-            packed=LightMath.packRgb(r/1275.0,g/1275.0,b/1275.0);
+        Vec3 end=Vec3.atCenterOf(target);
+        int packed=segment(level,s,s.pos,end);
+        if(s.extended){
+            BlockPos second=s.pos.relative(s.facing);
+            if(loaded(level,second,target))packed=LightMath.add(packed,segment(level,s,second,end));
         }
         if(packed==0)return;
         s.building.computeIfAbsent(LightField.section(target),k->new int[4096])[LightField.index(target)]=packed;
+    }
+    private int segment(ServerLevel level,Source s,BlockPos pos,Vec3 end){
+        boolean xAxis=s.facing.getAxis()==Direction.Axis.X;
+        int r=0,g=0,b=0;
+        for(int i=0;i<shadowSamples;i++){
+            double along=FixtureOptics.along(i),across=FixtureOptics.across(i);
+            Vec3 start=Vec3.atBottomCenterOf(pos).add(xAxis?along:across,FixtureOptics.ORIGIN,xAxis?across:along);
+            double intensity=LightMath.intensity(end.x-start.x,start.y-end.y,end.z-start.z,s.spec.power(),s.spec.range(),s.spec.beam());
+            int sample=LightMath.pack(intensity,s.linearColor);
+            if(sample==0)continue;
+            int value=RayTransmission.trace(level,start,end,sample);
+            r+=(value>>>16)&255;g+=(value>>>8)&255;b+=value&255;
+        }
+        double denom=255.0*shadowSamples;
+        return LightMath.packRgb(r/denom,g/denom,b/denom);
     }
     private static boolean loaded(ServerLevel level,BlockPos a,BlockPos b){
         int x0=Math.min(a.getX(),b.getX())>>4,x1=Math.max(a.getX(),b.getX())>>4;

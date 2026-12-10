@@ -36,7 +36,7 @@ final class VoxelScene {
             var state=chunk.getBlockState(pos);
             int i=((pos.getY()&15)<<8)|((pos.getZ()&15)<<4)|(pos.getX()&15);
             int encoded=MaterialEncoding.encode(level,pos,state);
-            int id=((encoded>>>24)&3)==1&&(encoded>>>24)!=1?atlas.id(state):0;
+            int id=((encoded>>>24)&3)==1&&!MaterialEncoding.fixture(encoded)?atlas.id(state):0;
             int[] old=changed.getOrDefault(key,sections.get(key));
             int[] oldIds=changedIds.getOrDefault(key,materials.get(key));
             if(old==null||oldIds==null){invalidate(key);continue;}
@@ -86,7 +86,7 @@ final class VoxelScene {
             var state=chunk.getBlockState(pos);
             int index=(dy<<8)|(dz<<4)|dx;
             data[index]=MaterialEncoding.encode(level,pos,state);
-            if(((data[index]>>>24)&3)==1&&(data[index]>>>24)!=1)ids[index]=atlas.id(state);
+            if(((data[index]>>>24)&3)==1&&!MaterialEncoding.fixture(data[index]))ids[index]=atlas.id(state);
         }
         int[] previous=sections.get(key);
         if(!Arrays.equals(previous,data)){sections.put(key,data);revision++;}

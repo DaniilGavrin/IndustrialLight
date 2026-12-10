@@ -8,6 +8,10 @@ public final class LightMathCheck {
         check(weak!=0&&LightMath.level(weak)==0,"weak radiance survives internal bounce");
         check(LightMath.quantizeRadiance(weak)==0,"weak radiance not published");
         check(LightMath.level(LightMath.addRadiance(weak,weak))==1,"weak reflections accumulate");
+        check(FixtureOptics.intensity(0,.5,0,LampSpec.defaults(15))>.9,"air in same voxel below thin emitter");
+        check(FixtureOptics.intensity(0,.95,0,LampSpec.defaults(15))==0,"no emission above diffuser");
+        for(int i=0;i<5;i++)check(Math.abs(FixtureOptics.across(i))<.125&&Math.abs(FixtureOptics.along(i))<.4375,"samples inside diffuser");
+        check(LampSpec.defaults(15).beam()==120,"default downward beam");
         check(LightMath.intensity(0,-1,0,15,16)==0,"above source");
         check(LightMath.intensity(0,16,0,15,16)==0,"range");
         check(LightMath.intensity(0,2,0,15,16)>LightMath.intensity(0,8,0,15,16),"attenuation");
