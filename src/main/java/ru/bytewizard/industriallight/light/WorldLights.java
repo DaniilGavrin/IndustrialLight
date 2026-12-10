@@ -194,8 +194,7 @@ public final class WorldLights {
         BlockPos target=s.pos.offset(dx,-dy,dz);
         if(level.isOutsideBuildHeight(target)||!loaded(level,s.pos,target))return;
         Vec3 start=Vec3.atBottomCenterOf(s.pos).add(0,-.01,0),end=Vec3.atCenterOf(target);
-        // Conservative prototype occlusion: collision shapes block the entire direct ray, including glass.
-        if(level.clip(new ClipContext(start,end,ClipContext.Block.COLLIDER,ClipContext.Fluid.NONE,CollisionContext.empty())).getType()!=HitResult.Type.MISS)return;
+        packed=RayTransmission.trace(level,start,end,packed);if(packed==0)return;
         s.building.computeIfAbsent(LightField.section(target),k->new int[4096])[LightField.index(target)]=packed;
     }
     private static boolean loaded(ServerLevel level,BlockPos a,BlockPos b){

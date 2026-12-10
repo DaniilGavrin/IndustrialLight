@@ -26,6 +26,18 @@ public final class LightMath {
     private static final double[] LINEAR=new double[256];
     static{for(int i=0;i<256;i++){double c=i/255.0;LINEAR[i]=c<=.04045?c/12.92:Math.pow((c+.055)/1.055,2.4);}}
     public static double linearChannel(int rgb,int shift){return LINEAR[(rgb>>>shift)&255];}
+    public static double transmission(int material,int shift){return .08+.85*linearChannel(material,shift);}
+    public static int filter(int packed,int material){
+        return packRgb(((packed>>>16)&255)*transmission(material,16)/255.0,((packed>>>8)&255)*transmission(material,8)/255.0,(packed&255)*transmission(material,0)/255.0);
+    }
+    /** Parameter along origin + delta*t at the first exit face of a hit voxel. */
+    public static double exitCell(double ox,double oy,double oz,double dx,double dy,double dz,int x,int y,int z){
+        return Math.min(exitAxis(ox,dx,x),Math.min(exitAxis(oy,dy,y),exitAxis(oz,dz,z)));
+    }
+    private static double exitAxis(double origin,double direction,int cell){
+        if(Math.abs(direction)<1e-12)return Double.POSITIVE_INFINITY;
+        return (cell+(direction>0?1:0)-origin)/direction;
+    }
     /** Normalize hue, retaining the requested peak intensity independent of sRGB color brightness. */
     public static int sourceColor(int srgb){
         double r=linearChannel(srgb,16),g=linearChannel(srgb,8),b=linearChannel(srgb,0),peak=Math.max(r,Math.max(g,b));

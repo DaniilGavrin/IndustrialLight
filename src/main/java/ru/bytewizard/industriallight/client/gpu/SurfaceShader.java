@@ -44,7 +44,11 @@ final class SurfaceShader {
         uint kind(uint v) {return (v>>24u)&3u;}
         float roughness(uint v){return kind(v)==1u?max(0.08,float((v>>27u)&31u)/31.0):0.8;}
         bool metallic(uint v){return ((v>>24u)&4u)!=0u;}
-        vec3 linearAlbedo(uint v) {return pow(unpackRgb(v),vec3(2.2));}
+        vec3 linearAlbedo(uint v) {
+            vec3 c=unpackRgb(v);
+            return vec3(c.r<=0.04045?c.r/12.92:pow((c.r+0.055)/1.055,2.4),c.g<=0.04045?c.g/12.92:pow((c.g+0.055)/1.055,2.4),c.b<=0.04045?c.b/12.92:pow((c.b+0.055)/1.055,2.4));
+        }
+        vec3 glassFilter(uint v){return vec3(0.08)+0.85*linearAlbedo(v);}
         vec3 traceRay(vec3 origin,vec3 direction) {
             ivec3 cell=ivec3(floor(origin));
             if(kind(materialAt(cell))!=0u)return vec3(0.0);
@@ -55,6 +59,7 @@ final class SurfaceShader {
             if(abs(direction.x)<1e-6)next.x=1e8;
             if(abs(direction.y)<1e-6)next.y=1e8;
             if(abs(direction.z)<1e-6)next.z=1e8;
+            vec3 transmission=vec3(1.0);
             // A bounded Amanatides-Woo style traversal: never skip an occupied voxel.
             for(int i=0;i<32;i++){
                 ivec3 previous=cell;
@@ -65,9 +70,10 @@ final class SurfaceShader {
                 if(t>rayRange||!inside(cell))return vec3(0.0);
                 uint m=materialAt(cell);
                 if(kind(m)==2u)return vec3(0.0);
+                if(kind(m)==3u){transmission*=glassFilter(m);continue;}
                 if(kind(m)==1u){
                     vec3 incoming=sampleField(vec3(previous)+vec3(0.5)).rgb;
-                    return incoming*linearAlbedo(m)/(1.0+0.12*t*t);
+                    return transmission*incoming*linearAlbedo(m)/(1.0+0.12*t*t);
                 }
             }
             return vec3(0.0);
@@ -101,7 +107,9 @@ final class SurfaceShader {
             for(int i=0;i<12;i++){
                 if(i>=fogSteps)break;
                 vec3 p=cameraLocal+dir*(float(i)+0.5)*stepLength;
-                if(kind(materialAt(ivec3(floor(p))))!=0u)break;
+                uint m=kind(materialAt(ivec3(floor(p))));
+                if(m==3u)continue;
+                if(m!=0u)break;
                 accumulated+=sampleField(p).rgb*stepLength*0.007;
             }
             return min(accumulated,vec3(0.12));
@@ -125,7 +133,7 @@ final class SurfaceShader {
             uint material=0u;
             if(surfaceMode==3||surfaceMode==4)material=materialAt(ivec3(floor(surface-normal*0.08)));
             if(surfaceMode==4){
-                vec3 color=kind(material)==2u?vec3(1.0,0.0,1.0):kind(material)==1u?unpackRgb(material):vec3(0.0,0.7,0.8);
+                vec3 color=kind(material)==2u?vec3(1.0,0.0,1.0):kind(material)==1u?unpackRgb(material):kind(material)==3u?mix(unpackRgb(material),vec3(0.2,0.7,1.0),0.4):vec3(0.0,0.7,0.8);
                 result=vec4(mix(base.rgb,color,0.8),base.a);return;
             }
             vec4 lighting=sampleField(surface+normal*0.08);

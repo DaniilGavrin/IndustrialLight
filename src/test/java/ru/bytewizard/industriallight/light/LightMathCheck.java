@@ -33,6 +33,14 @@ public final class LightMathCheck {
         check(LightMath.intensity(8,4,0,15,16,40)==0,"narrow cone");
         check(LightMath.intensity(8,4,0,15,16,168)>0,"wide cone");
         check(new LampSpec(99,0xffffff,99,5).equals(new LampSpec(15,0xffffff,16,30)),"bounded lamp settings");
-        System.out.println("LightMath, BounceGrid, VolumeLayout and LampSpec checks passed");
+        int white=LightMath.pack(1,0xffffff);
+        int through=LightMath.filter(white,0x03ff0000);
+        check(LightMath.level(through)>0&&LightMath.level(through)<15,"glass attenuation");
+        check(((through>>>16)&255)>(through&255)*5,"colored transmission");
+        check(Math.abs(LightMath.exitCell(.5,.5,.5,4,0,0,1,0,0)-.375)<1e-9,"positive voxel exit");
+        check(Math.abs(LightMath.exitCell(-.5,.5,.5,-4,0,0,-2,0,0)-.375)<1e-9,"negative voxel exit");
+        grid.material[receiver]=0;grid.material[adj]=0x03ffffff;
+        check(LightMath.level(grid.gather(receiver,grid.direct,6))>0,"transparent bounce path");
+        System.out.println("LightMath, BounceGrid, VolumeLayout, LampSpec and transmission checks passed");
     }
 }

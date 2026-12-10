@@ -23,20 +23,22 @@ public final class BounceGrid {
         double r=0,g=0,b=0;
         for(int[] axis:AXES){
             int previous=index;
+            double tr=1,tg=1,tb=1;
             for(int d=1;d<=range;d++){
                 int a=x+axis[0]*d,c=y+axis[1]*d,e=z+axis[2]*d;
                 if(!inside(a,c,e))break;
                 int at=index(a,c,e),m=material[at],kind=(m>>>24)&3;
                 if(kind==0){previous=at;continue;}
+                if(kind==3){tr*=LightMath.transmission(m,16);tg*=LightMath.transmission(m,8);tb*=LightMath.transmission(m,0);previous=at;continue;}
                 if(kind==1){
                     int v=incoming[previous];
                     // Discrete diffuse transfer from the illuminated air adjacent to the hit face.
                     if(v==0)break;
                     double weight=.40/(1+.35*(d-1)*(d-1));
                     if((m&0x04000000)!=0)weight*=.15;
-                    r+=channel(v,16)*albedo(m,16)*weight;
-                    g+=channel(v,8)*albedo(m,8)*weight;
-                    b+=channel(v,0)*albedo(m,0)*weight;
+                    r+=channel(v,16)*albedo(m,16)*weight*tr;
+                    g+=channel(v,8)*albedo(m,8)*weight*tg;
+                    b+=channel(v,0)*albedo(m,0)*weight*tb;
                 }
                 break;
             }
