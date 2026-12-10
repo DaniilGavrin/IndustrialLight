@@ -16,9 +16,10 @@ final class SurfaceShader {
         uniform int hasBloom;
         uniform sampler2D effects;
         uniform sampler2D bloom;
+        uniform sampler2D effectNormals;
         out vec4 result;
         """+VoxelTraceGlsl.FUNCTIONS+SurfaceGeometryGlsl.FUNCTIONS+"""
-        vec3 upsample(ivec2 pixel,float distance){
+        vec3 upsample(ivec2 pixel,float distance,vec3 n,float sig){
             ivec2 size=textureSize(effects,0);
             vec2 uv=(vec2(pixel)+0.5)/vec2(extent)*vec2(size)-0.5;
             ivec2 base=ivec2(floor(uv));
@@ -26,24 +27,19 @@ final class SurfaceShader {
             vec3 sum=vec3(0);
             float weight=0.0;
             for(int y=0;y<2;y++)for(int x=0;x<2;x++){
-                vec4 tap=texelFetch(effects,clamp(base+ivec2(x,y),ivec2(0),size-1),0);
+                ivec2 coord=clamp(base+ivec2(x,y),ivec2(0),size-1);
+                vec4 tap=texelFetch(effects,coord,0);
+                vec4 normal=texelFetch(effectNormals,coord,0);
                 float spatial=(x==0?1.0-t.x:t.x)*(y==0?1.0-t.y:t.y);
                 float tolerance=max(0.10,distance*0.018);
-                float w=tap.a>0.0?spatial*max(0.0,1.0-abs(tap.a-distance)/tolerance):0.0;
+                float w=tap.a>0.0&&normal.a==sig&&dot(normal.xyz,n)>.90?spatial*max(0.0,1.0-abs(tap.a-distance)/tolerance):0.0;
                 sum+=tap.rgb*w;weight+=w;
             }
             // Avoid amplifying a single very weak tap at a silhouette.
             return sum/max(weight,0.30);
         }
         vec3 bloomAt(ivec2 pixel){
-            vec2 uv=(vec2(pixel)+0.5)/vec2(extent);
-            vec2 stepSize=vec2(2.0)/vec2(textureSize(bloom,0));
-            vec3 sum=texture(bloom,uv).rgb*0.20;
-            sum+=(texture(bloom,uv+vec2(stepSize.x,0)).rgb+texture(bloom,uv-vec2(stepSize.x,0)).rgb
-                 +texture(bloom,uv+vec2(0,stepSize.y)).rgb+texture(bloom,uv-vec2(0,stepSize.y)).rgb)*0.12;
-            sum+=(texture(bloom,uv+stepSize).rgb+texture(bloom,uv-stepSize).rgb
-                 +texture(bloom,uv+vec2(stepSize.x,-stepSize.y)).rgb+texture(bloom,uv+vec2(-stepSize.x,stepSize.y)).rgb)*0.08;
-            return sum*0.055;
+            return texture(bloom,(vec2(pixel)+0.5)/vec2(extent)).rgb*.055;
         }
         void main(){
             ivec2 pixel=ivec2(gl_FragCoord.xy);
@@ -57,7 +53,7 @@ final class SurfaceShader {
                 return;
             }
             if(!validPosition(p))return;
-            vec3 n=fastNormal(pixel,d,p,dx,dy);
+            vec3 n=verifiedNormal(p,fastNormal(pixel,d,p,dx,dy),hasGeometry!=0);
             if(dot(n,n)<0.5){
                 if(hasBloom!=0)result=vec4(toSrgb(toLinear(base.rgb)+bloomAt(pixel)),base.a);
                 return;
@@ -87,7 +83,7 @@ final class SurfaceShader {
                 linear*=mix(vec3(1),chroma,tint)*(vec3(1)+lighting.rgb*0.35);
             }
             if(e>0.0)linear=mix(linear,max(linear*0.15,emitter),smoothstep(0.0,0.3,e)*0.85);
-            if(hasEffects!=0)linear+=upsample(pixel,length(p));
+            if(hasEffects!=0)linear+=upsample(pixel,length(p),n,signature(materialAt(ivec3(floor(surface-n*.12)))));
             if(hasBloom!=0)linear+=bloomAt(pixel);
             result=vec4(toSrgb(linear),base.a);
         }

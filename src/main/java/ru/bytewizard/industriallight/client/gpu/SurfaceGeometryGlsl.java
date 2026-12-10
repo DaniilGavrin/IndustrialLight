@@ -56,6 +56,30 @@ final class SurfaceGeometryGlsl {
             }
             return normalAt(pixel,d,p);
         }
+        // Use the known voxel face only when its occupied/air neighbours and plane agree.
+        // On thin, partial, dynamic or ambiguous geometry retain the depth-derived normal.
+        vec3 verifiedNormal(vec3 p,vec3 n,bool geometryReady){
+            if(!geometryReady)return n;
+            vec3 a=abs(n);
+            if(max(a.x,max(a.y,a.z))>.985)return n;
+            vec3 surface=p+cameraLocal,nearest=round(surface);
+            vec3 best=vec3(0);float score=0.0;
+            for(int i=0;i<3;i++){
+                if(abs(surface[i]-nearest[i])>.018)continue;
+                vec3 candidate=vec3(0);candidate[i]=p[i]>0.0?-1.0:1.0;
+                uint k=kind(materialAt(ivec3(floor(surface-candidate*.06))));
+                uint outside=kind(materialAt(ivec3(floor(surface+candidate*.06))));
+                if(k!=1u||outside!=0u)continue;
+                float s=abs(p[i])/max(length(p),.001);
+                if(dot(n,n)>.5)s*=max(0.0,dot(n,candidate));
+                if(s>score){score=s;best=candidate;}
+            }
+            return score>.20?best:n;
+        }
+        float signature(uint material){
+            // Exact small integer representable in RGBA16F; hash collision remains possible.
+            return float(1u+((material^(material>>10u)^(material>>20u))&1023u));
+        }
         vec4 cellLight(ivec3 cell){
             if(!inside(cell))return vec4(0);
             uint v=texelFetch(field,physical(cell),0).r;

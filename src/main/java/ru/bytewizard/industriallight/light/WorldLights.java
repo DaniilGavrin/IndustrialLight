@@ -26,6 +26,7 @@ public final class WorldLights {
     }).toArray();
     private int giBounces=1,shadowSamples=1;
     private long settingsRevision=Long.MIN_VALUE;
+    private GlobalLights settings;
     private static final int GI_RANGE=6, GRID_CELLS=SIZE*SIZE*(RADIUS+1);
     private static final int MAX_ACTIVE_GRIDS=4;
     private static final Map<ServerLevel,WorldLights> WORLDS=Collections.synchronizedMap(new IdentityHashMap<>());
@@ -60,7 +61,7 @@ public final class WorldLights {
     private static WorldLights existing(ServerLevel level){return WORLDS.get(level);}
     public static void observe(ServerLevel level,BlockPos pos,LampSpec spec){
         WorldLights w=of(level);
-        LampSpec effective=GlobalLights.get(level).apply(spec);
+        LampSpec effective=w.settings==null?spec:w.settings.apply(spec);
         Source s=w.sources.get(pos);
         if(s==null){s=new Source(pos,spec,effective);w.sources.put(s.pos,s);w.index(s,true);w.enqueue(s);}
         else{s.local=spec;if(!s.spec.equals(effective)){s.spec=effective;s.linearColor=effective.linearColor();s.invalid=true;w.enqueue(s);}}
@@ -99,10 +100,9 @@ public final class WorldLights {
         WorldLights w=existing(level);
         if(w==null)return "GI: no light field";
         int count=0,best=0;BlockPos bestPos=null;int bestDirect=0,bestCombined=0;
-        for(var e:w.merged.entrySet()){
-            long key=e.getKey();int sx=net.minecraft.core.SectionPos.x(key),sy=net.minecraft.core.SectionPos.y(key),sz=net.minecraft.core.SectionPos.z(key);
-            if(Math.abs(sx-(near.getX()>>4))>1||Math.abs(sy-(near.getY()>>4))>1||Math.abs(sz-(near.getZ()>>4))>1)continue;
-            int[] d=w.directMerged.get(key),a=e.getValue();
+        for(int sx=(near.getX()>>4)-1;sx<=(near.getX()>>4)+1;sx++)for(int sy=(near.getY()>>4)-1;sy<=(near.getY()>>4)+1;sy++)for(int sz=(near.getZ()>>4)-1;sz<=(near.getZ()>>4)+1;sz++){
+            long key=net.minecraft.core.SectionPos.asLong(sx,sy,sz);
+            int[] d=w.directMerged.get(key),a=w.merged.get(key);if(a==null)continue;
             for(int i=0;i<4096;i++){
                 int delta=LightMath.level(a[i])-LightMath.level(d==null?0:d[i]);
                 if(delta>0){
@@ -140,7 +140,7 @@ public final class WorldLights {
     }
     private void update(ServerLevel level){
         bind(level);
-        var settings=GlobalLights.get(level);
+        settings=GlobalLights.get(level);
         if(settingsRevision!=settings.revision()){
             settingsRevision=settings.revision();giBounces=settings.bounces();shadowSamples=settings.shadowSamples();
             for(Source s:sources.values()){s.spec=settings.apply(s.local);s.linearColor=s.spec.linearColor();s.invalid=true;enqueue(s);}

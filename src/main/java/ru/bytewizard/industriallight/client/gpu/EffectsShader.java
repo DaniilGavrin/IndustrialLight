@@ -18,10 +18,12 @@ final class EffectsShader {
         uniform int historyValid;
         uniform int bloomEnabled;
         uniform sampler2D history;
+        uniform sampler2D normalHistory;
         uniform mat4 previousViewProjection;
         uniform vec3 cameraDelta;
         out vec4 result;
         out vec4 emission;
+        out vec4 normalData;
         """+VoxelTraceGlsl.FUNCTIONS+SurfaceGeometryGlsl.FUNCTIONS+PbrGlsl.FUNCTIONS+PathTraceGlsl.FUNCTIONS+"""
         float hash(vec2 p){return fract(sin(dot(p,vec2(12.9898,78.233)))*43758.5453);}
         vec3 reflected(vec3 origin,vec3 n,vec3 view,Pbr material,vec4 light,float seed){
@@ -61,7 +63,7 @@ final class EffectsShader {
             // Conservative weak scattering, not white additive fog across the whole room.
             return min(sum*0.28,vec3(.018));
         }
-        vec3 temporal(vec3 current,vec3 p,float distance){
+        vec3 temporal(vec3 current,vec3 p,float distance,vec3 n,float sig){
             if(historyValid==0)return current;
             vec3 oldPosition=p+cameraDelta;
             vec4 clip=previousViewProjection*vec4(oldPosition,1);
@@ -69,13 +71,16 @@ final class EffectsShader {
             vec2 uv=clip.xy/clip.w*.5+.5;
             if(any(lessThan(uv,vec2(0)))||any(greaterThanEqual(uv,vec2(1))))return current;
             ivec2 size=textureSize(history,0);
-            vec4 old=texelFetch(history,clamp(ivec2(uv*vec2(size)),ivec2(0),size-1),0);
+            ivec2 previousPixel=clamp(ivec2(uv*vec2(size)),ivec2(0),size-1);
+            vec4 old=texelFetch(history,previousPixel,0);
+            vec4 oldNormal=texelFetch(normalHistory,previousPixel,0);
+            if(oldNormal.a!=sig||dot(oldNormal.xyz,n)<.94)return current;
             if(old.a<=0.0||abs(old.a-length(oldPosition))>max(.12,distance*.012))return current;
             vec3 bounded=clamp(old.rgb,max(vec3(0),current-vec3(.035)),current+vec3(.035));
             return mix(current,bounded,.78);
         }
         void main(){
-            result=vec4(0);emission=vec4(0);
+            result=vec4(0);emission=vec4(0);normalData=vec4(0);
             ivec2 pixel=clamp(ivec2(gl_FragCoord.xy/vec2(effectExtent)*vec2(extent)),ivec2(0),extent-1);
             float d=depthAt(pixel);
             if(d>=.999999)return;
@@ -83,7 +88,7 @@ final class EffectsShader {
             if(!validPosition(p))return;
             float distance=length(p);
             if(distance<.001)return;
-            vec3 n=normalAt(pixel,d,p);
+            vec3 n=verifiedNormal(p,normalAt(pixel,d,p),true);
             if(dot(n,n)<.5)return;
             vec3 surface=p+cameraLocal;
             ivec3 materialCell=ivec3(floor(surface-n*.12));
@@ -97,7 +102,9 @@ final class EffectsShader {
                 else current+=reflected(surface+n*.12,mapped.normal,normalize(-p),mapped,lighting,seed);
             }
             if(fogSteps>0)current+=scattering(p,.2+.6*seed);
-            result=vec4(temporal(current,p,distance),distance);
+            float sig=signature(material);
+            result=vec4(temporal(current,p,distance,n,sig),distance);
+            normalData=vec4(n,sig);
             if(bloomEnabled!=0)emission=vec4(fixtureLight(surface,n),1);
         }
         """;
