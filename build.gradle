@@ -165,3 +165,11 @@ idea {
         downloadJavadoc = true
     }
 }
+
+// Dependency-free deterministic checks for the shared field math.
+tasks.register('verifyLightMath', JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'ru.bytewizard.industriallight.light.LightMathCheck'
+}
+tasks.named('check') { dependsOn tasks.named('verifyLightMath') }

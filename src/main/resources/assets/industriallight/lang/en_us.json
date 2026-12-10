@@ -1,5 +1,5 @@
 {
-  "itemGroup.industriallight": "Example Mod Tab",
-  "block.industriallight.example_block": "Example Block",
-  "item.industriallight.example_item": "Example Item"
+  "itemGroup.industriallight": "Industrial Light",
+  "block.industriallight.probe_lamp": "Light Engine Test Lamp",
+  "message.industriallight.power": "Test lamp power: %s / 15"
 }

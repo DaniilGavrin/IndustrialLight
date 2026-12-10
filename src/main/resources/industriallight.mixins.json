@@ -4,9 +4,11 @@
   "package": "ru.bytewizard.industriallight.mixin",
   "compatibilityLevel": "JAVA_21",
   "mixins": [
+    "LevelMixin",
+    "LevelLightEngineMixin",
+    "LightEngineMixin"
   ],
-  "client": [
-  ],
+  "client": [],
   "injectors": {
     "defaultRequire": 1
   },

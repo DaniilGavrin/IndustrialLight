@@ -1,0 +1,52 @@
+{
+  "variants": {
+    "power=0": {
+      "model": "industriallight:block/probe_lamp"
+    },
+    "power=1": {
+      "model": "industriallight:block/probe_lamp"
+    },
+    "power=2": {
+      "model": "industriallight:block/probe_lamp"
+    },
+    "power=3": {
+      "model": "industriallight:block/probe_lamp"
+    },
+    "power=4": {
+      "model": "industriallight:block/probe_lamp"
+    },
+    "power=5": {
+      "model": "industriallight:block/probe_lamp"
+    },
+    "power=6": {
+      "model": "industriallight:block/probe_lamp"
+    },
+    "power=7": {
+      "model": "industriallight:block/probe_lamp"
+    },
+    "power=8": {
+      "model": "industriallight:block/probe_lamp"
+    },
+    "power=9": {
+      "model": "industriallight:block/probe_lamp"
+    },
+    "power=10": {
+      "model": "industriallight:block/probe_lamp"
+    },
+    "power=11": {
+      "model": "industriallight:block/probe_lamp"
+    },
+    "power=12": {
+      "model": "industriallight:block/probe_lamp"
+    },
+    "power=13": {
+      "model": "industriallight:block/probe_lamp"
+    },
+    "power=14": {
+      "model": "industriallight:block/probe_lamp"
+    },
+    "power=15": {
+      "model": "industriallight:block/probe_lamp"
+    }
+  }
+}
