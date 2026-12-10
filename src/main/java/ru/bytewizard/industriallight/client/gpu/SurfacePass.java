@@ -42,16 +42,19 @@ public final class SurfacePass {
     public static void bloom(boolean enabled){bloomEnabled=enabled;effects.invalidate();}
     public static void temporal(boolean enabled){temporalEnabled=enabled;effects.invalidate();}
     public static void density(float value){fogDensity=Math.max(0,Math.min(.02f,value));effects.invalidate();}
-    private static Mode effectiveMode(){return (mode==Mode.TRACE||mode==Mode.PATH)&&(!GpuDiagnostics.traceReady()||traceFailed)?Mode.LIGHT:mode;}
+    private static Mode effectiveMode(){
+        if((mode==Mode.TRACE||mode==Mode.PATH)&&(!GpuDiagnostics.traceReady()||traceFailed))return Mode.LIGHT;
+        return mode==Mode.PATH&&pathFailed?Mode.TRACE:mode;
+    }
     private static boolean useTrace(){return tracingMode()&&(quality.rays>0||(fogEnabled&&quality.fog>0)||bloomEnabled);}
-    private static boolean needsGeometry(){return tracingMode()||effectiveMode()==Mode.LIGHT||mode==Mode.GEOMETRY;}
+    private static boolean needsGeometry(){return tracingMode()||effectiveMode()==Mode.LIGHT||mode==Mode.GEOMETRY||mode==Mode.NORMALS;}
     private static Mode mode=Boolean.getBoolean("industriallight.disableSurface")?Mode.OFF:Mode.LIGHT;
     private static final FieldVolume volume=new FieldVolume();
     private static final PassTimer timer=new PassTimer(),effectsTimer=new PassTimer(),compositeTimer=new PassTimer();
     private static final java.util.Map<Integer,java.util.Map<String,Integer>> uniforms=new java.util.HashMap<>();
-    private static int program,compatProgram,traceProgram,bloomProgram,vao,fbo,color,width,height;
+    private static int program,compatProgram,traceProgram,pathProgram,bloomProgram,vao,fbo,color,width,height;
     private static Object world;
-    private static boolean failed,traceFailed;
+    private static boolean failed,traceFailed,pathFailed;
     private static double cpuMs;
     private static String detail="pending";
     private static final int[] CAPS={GL_DEPTH_TEST,GL_STENCIL_TEST,GL_SCISSOR_TEST,GL_CULL_FACE,GL_DITHER,
@@ -64,14 +67,14 @@ public final class SurfacePass {
         }
         """;
     private SurfacePass(){}
-    public static void mode(Mode next){mode=next;failed=false;traceFailed=false;effects.invalidate();detail="mode "+next;idleTicks=0;}
+    public static void mode(Mode next){mode=next;failed=false;traceFailed=false;pathFailed=false;effects.invalidate();detail="mode "+next;idleTicks=0;}
     public static String status(){
         return String.format(java.util.Locale.ROOT,"Surface=%s/%s (%s), GPU light=%d, voxel sections=%d/%d, scans=%d, uploads=%d/%d, allocated=%.2f MiB, effects=%dx%d, fog=%s, bloom=%s, temporal=%s, CPU submit=%.3f ms, GPU elapsed=%s (effects=%s, composite=%s)",
-            mode,quality,detail,volume.sections(),geometry.sections(),scene.size(),scene.scans(),volume.uploads,geometry.uploads,((volume.texture!=0?FieldVolume.BYTES:0)+(geometry.texture!=0?FieldVolume.BYTES:0)+(materialIds.texture!=0?FieldVolume.BYTES:0)+(scene.atlas.texture!=0?PbrAtlas.BYTES:0)+(long)width*height*8+effects.bytes())/1048576.0,effects.width,effects.height,fogEnabled?fogDensity:0,bloomEnabled,temporalEnabled,cpuMs,timer.status(),effectsTimer.status(),compositeTimer.status())+"; PBR="+pbrEnabled+", "+scene.atlas.status()+", path bounces="+(mode==Mode.PATH?quality.bounces:0);
+            mode,quality,detail,volume.sections(),geometry.sections(),scene.size(),scene.scans(),volume.uploads,geometry.uploads,((volume.texture!=0?FieldVolume.BYTES:0)+(geometry.texture!=0?FieldVolume.BYTES:0)+(materialIds.texture!=0?FieldVolume.BYTES:0)+(scene.atlas.texture!=0?PbrAtlas.BYTES:0)+(long)width*height*8+effects.bytes())/1048576.0,effects.width,effects.height,fogEnabled?fogDensity:0,bloomEnabled,temporalEnabled,cpuMs,timer.status(),effectsTimer.status(),compositeTimer.status())+"; PBR="+pbrEnabled+", "+scene.atlas.status()+", path bounces="+(effectiveMode()==Mode.PATH?quality.bounces:0);
     }
     public static void tick(){
         var mc=Minecraft.getInstance();
-        if(world!=mc.level){release();scene.reset();scene.atlas.reset();world=mc.level;failed=false;traceFailed=false;idleTicks=0;}
+        if(world!=mc.level){release();scene.reset();scene.atlas.reset();world=mc.level;failed=false;traceFailed=false;pathFailed=false;idleTicks=0;}
         SceneChanges.apply(scene);
         if(mode==Mode.OFF||ClientField.size()==0){
             if(++idleTicks==100||mode==Mode.OFF){releaseBuffers();scene.reset();}
@@ -106,7 +109,7 @@ public final class SurfacePass {
         long started=System.nanoTime();
         try{
             timer.begin();
-            try{detail=draw(event,w,h,target.frameBufferId,target.getColorTextureId(),target.getDepthTextureId())?(effectiveMode()!=mode?"active (trace unavailable; LIGHT fallback)":"active"):"no nearby light";}finally{timer.end();}
+            try{detail=draw(event,w,h,target.frameBufferId,target.getColorTextureId(),target.getDepthTextureId())?(effectiveMode()!=mode?"active (fallback to "+effectiveMode()+")":"active"):"no nearby light";}finally{timer.end();}
             cpuMs=cpuMs==0?(System.nanoTime()-started)/1e6:cpuMs*0.95+(System.nanoTime()-started)/1e6*0.05;
         }catch(RuntimeException|LinkageError e){
             failed=true;detail="failed: "+e.getClass().getSimpleName();
@@ -155,13 +158,14 @@ public final class SurfacePass {
                 glActiveTexture(GL_TEXTURE1);glBindTexture(GL_TEXTURE_2D,depth);
                 glActiveTexture(GL_TEXTURE2);glBindTexture(GL_TEXTURE_3D,volume.texture);
                 glActiveTexture(GL_TEXTURE3);glBindTexture(GL_TEXTURE_3D,needsGeometry()?geometry.texture:volume.texture);
-                boolean traced=useTrace()&&traceProgram!=0;
+                int selectedEffects=effectiveMode()==Mode.PATH?pathProgram:traceProgram;
+                boolean traced=useTrace()&&selectedEffects!=0;
                 if(traced){
                     try{
                     effectsTimer.begin();
                     // Allocate private textures on unit 4; keep scene color and depth untouched.
                     glActiveTexture(GL_TEXTURE4);effects.ensure(w,h);effects.bind();
-                    program=traceProgram;glUseProgram(program);
+                    program=selectedEffects;glUseProgram(program);
                     commonUniforms(stack,inv,cam,w,h);
                     glActiveTexture(GL_TEXTURE4);glBindTexture(GL_TEXTURE_2D,effects.previousTexture());
                     glUniform1i(loc("history"),4);
@@ -190,7 +194,7 @@ public final class SurfacePass {
                         glDrawArrays(GL_TRIANGLES,0,3);
                     }
                     }catch(RuntimeException|LinkageError failure){
-                        traced=false;traceFailed=true;effects.close();
+                        traced=false;if(effectiveMode()==Mode.PATH)pathFailed=true;else traceFailed=true;effects.close();
                         LOG.warn("IndustrialLight half-resolution effects failed; keeping surface composite",failure);
                     }finally{effectsTimer.end();}
                 }
@@ -251,7 +255,11 @@ public final class SurfacePass {
             compatProgram=link(SurfaceShader.FRAGMENT,false);
             if(vao==0)vao=glGenVertexArrays();
         }
-        if(useTrace()&&traceProgram==0){
+        if(useTrace()&&effectiveMode()==Mode.PATH&&pathProgram==0){
+            try{pathProgram=link(EffectsShader.PATH,true);}
+            catch(RuntimeException|LinkageError failure){pathFailed=true;effects.close();LOG.warn("IndustrialLight path program failed; using trace",failure);}
+        }
+        if(useTrace()&&effectiveMode()==Mode.TRACE&&traceProgram==0){
             try{traceProgram=link(EffectsShader.FRAGMENT,true);}
             catch(RuntimeException|LinkageError failure){
                 traceFailed=true;effects.close();
@@ -298,7 +306,7 @@ public final class SurfacePass {
     }
     private static void release(){
         releaseBuffers();
-        if(vao!=0)glDeleteVertexArrays(vao);if(compatProgram!=0)glDeleteProgram(compatProgram);if(traceProgram!=0)glDeleteProgram(traceProgram);if(bloomProgram!=0)glDeleteProgram(bloomProgram);
-        vao=program=compatProgram=traceProgram=bloomProgram=0;uniforms.clear();cpuMs=0;
+        if(vao!=0)glDeleteVertexArrays(vao);if(compatProgram!=0)glDeleteProgram(compatProgram);if(traceProgram!=0)glDeleteProgram(traceProgram);if(bloomProgram!=0)glDeleteProgram(bloomProgram);if(pathProgram!=0)glDeleteProgram(pathProgram);
+        vao=program=compatProgram=traceProgram=pathProgram=bloomProgram=0;uniforms.clear();cpuMs=0;
     }
 }

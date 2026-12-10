@@ -60,9 +60,13 @@ final class SurfaceGeometryGlsl {
         // On thin, partial, dynamic or ambiguous geometry retain the depth-derived normal.
         vec3 verifiedNormal(vec3 p,vec3 n,bool geometryReady){
             if(!geometryReady)return n;
-            vec3 a=abs(n);
-            if(max(a.x,max(a.y,a.z))>.985)return n;
             vec3 surface=p+cameraLocal,nearest=round(surface);
+            vec3 a=abs(n);
+            if(max(a.x,max(a.y,a.z))>.985){
+                uint k=kind(materialAt(ivec3(floor(surface-n*.06))));
+                uint outside=kind(materialAt(ivec3(floor(surface+n*.06))));
+                if(k==1u&&outside==0u)return n;
+            }
             vec3 best=vec3(0);float score=0.0;
             for(int i=0;i<3;i++){
                 if(abs(surface[i]-nearest[i])>.018)continue;
@@ -71,7 +75,7 @@ final class SurfaceGeometryGlsl {
                 uint outside=kind(materialAt(ivec3(floor(surface+candidate*.06))));
                 if(k!=1u||outside!=0u)continue;
                 float s=abs(p[i])/max(length(p),.001);
-                if(dot(n,n)>.5)s*=max(0.0,dot(n,candidate));
+                if(dot(n,n)>.5)s*=.25+.75*max(0.0,dot(n,candidate));
                 if(s>score){score=s;best=candidate;}
             }
             return score>.20?best:n;
@@ -94,7 +98,7 @@ final class SurfaceGeometryGlsl {
             vec4 nearest=cellLight(anchor);
             vec3 a=abs(n);
             if(max(a.x,max(a.y,a.z))<0.985)return nearest;
-            if(!geometryReady||!freeCell(anchor))return nearest;
+            if(!geometryReady)return nearest;
             ivec3 u,v;
             if(a.x>0.985){u=ivec3(0,1,0);v=ivec3(0,0,1);}
             else if(a.y>0.985){u=ivec3(1,0,0);v=ivec3(0,0,1);}
@@ -103,10 +107,13 @@ final class SurfaceGeometryGlsl {
             float du=dot(q,vec3(u)),dv=dot(q,vec3(v));
             u*=du<0.0?-1:1;v*=dv<0.0?-1:1;
             float wu=abs(du),wv=abs(dv);
-            bool okU=freeCell(anchor+u),okV=freeCell(anchor+v);
-            vec4 lu=okU?cellLight(anchor+u):vec4(0);
-            vec4 lv=okV?cellLight(anchor+v):vec4(0);
-            vec4 ld=okU&&okV&&freeCell(anchor+u+v)?cellLight(anchor+u+v):vec4(0);
+            vec4 lu=cellLight(anchor+u),lv=cellLight(anchor+v),ld=cellLight(anchor+u+v);
+            if(max(max(nearest.a,lu.a),max(lv.a,ld.a))<=0.0)return vec4(0);
+            if(!freeCell(anchor))return nearest;
+            bool okU=(lu.a>0.0||ld.a>0.0)&&freeCell(anchor+u);
+            bool okV=(lv.a>0.0||ld.a>0.0)&&freeCell(anchor+v);
+            if(!okU)lu=vec4(0);if(!okV)lv=vec4(0);
+            if(ld.a>0.0&&(!okU||!okV||!freeCell(anchor+u+v)))ld=vec4(0);
             return mix(mix(nearest,lu,wu),mix(lv,ld,wu),wv);
         }
         bool fixture(uint material){return (material>>24u)==1u;}

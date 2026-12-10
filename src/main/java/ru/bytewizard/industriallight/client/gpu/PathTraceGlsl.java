@@ -6,7 +6,7 @@ package ru.bytewizard.industriallight.client.gpu;
 final class PathTraceGlsl {
     private PathTraceGlsl(){}
     static final String FUNCTIONS="""
-        uniform int pathMode;
+        #if IL_PATH
         uniform int pathBounces;
         struct Hit { vec3 p; vec3 n; vec3 transmission; uint material; ivec3 cell; float distance; };
         bool hitVoxel(vec3 origin,vec3 direction,out Hit hit){
@@ -97,5 +97,6 @@ final class PathTraceGlsl {
             // Conservative local energy envelope: visual secondary detail is not new gameplay light.
             return min(sum/max(float(rayCount),1.0),vec3(light.a))*0.30;
         }
+        #endif
         """;
 }

@@ -6,6 +6,7 @@ final class EffectsShader {
     static final String FRAGMENT="""
         #version 150
         #define IL_TRACE 1
+        #define IL_PATH 0
         uniform usampler3D field;
         uniform usampler3D geometry;
         uniform ivec3 volumeOffset;
@@ -98,8 +99,11 @@ final class EffectsShader {
             float seed=fract(hash(gl_FragCoord.xy)+float(frameIndex)*.61803399);
             if(lighting.a>0.02&&rayCount>0&&kind(material)==1u&&!fixture(material)){
                 Pbr mapped=materialSample(material,materialCell,surface,n);
-                if(pathMode!=0)current+=pathEstimate(surface+n*.12,n,normalize(-p),mapped,lighting,pixel,frameIndex);
-                else current+=reflected(surface+n*.12,mapped.normal,normalize(-p),mapped,lighting,seed);
+                #if IL_PATH
+                current+=pathEstimate(surface+n*.12,n,normalize(-p),mapped,lighting,pixel,frameIndex);
+                #else
+                current+=reflected(surface+n*.12,mapped.normal,normalize(-p),mapped,lighting,seed);
+                #endif
             }
             if(fogSteps>0)current+=scattering(p,.2+.6*seed);
             float sig=signature(material);
@@ -108,4 +112,5 @@ final class EffectsShader {
             if(bloomEnabled!=0)emission=vec4(fixtureLight(surface,n),1);
         }
         """;
+    static final String PATH=FRAGMENT.replace("#define IL_PATH 0","#define IL_PATH 1");
 }

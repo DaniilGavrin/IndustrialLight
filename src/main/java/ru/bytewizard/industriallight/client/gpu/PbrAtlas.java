@@ -24,10 +24,9 @@ final class PbrAtlas implements AutoCloseable {
     int texture;
     int id(BlockState state){
         Integer cached=states.get(state);if(cached!=null)return cached;
-        if(next>=MAX){states.put(state,0);return 0;}
         var sprite=Minecraft.getInstance().getBlockRenderer().getBlockModelShaper().getParticleIcon(state).contents().name();
         Integer id=sprites.get(sprite);
-        if(id==null){id=next++;sprites.put(sprite,id);pending.addLast(sprite);}
+        if(id==null){if(next>=MAX){states.put(state,0);return 0;}id=next++;sprites.put(sprite,id);pending.addLast(sprite);}
         states.put(state,id);return id;
     }
     void tick(){

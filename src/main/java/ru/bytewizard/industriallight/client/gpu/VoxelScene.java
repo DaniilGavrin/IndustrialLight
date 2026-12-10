@@ -52,9 +52,9 @@ final class VoxelScene {
         dirty.remove(key);sampled.put(key,clock);
         int sx=SectionPos.x(key),sy=SectionPos.y(key),sz=SectionPos.z(key);
         var chunk=level.getChunkSource().getChunk(sx,sz,ChunkStatus.FULL,false);
-        if(chunk==null){if(sections.remove(key)!=null)revision++;return;}
+        if(chunk==null){if(sections.remove(key)!=null)revision++;materials.remove(key);return;}
         int by=sy*16;
-        if(level.isOutsideBuildHeight(by)||level.isOutsideBuildHeight(by+15)){if(sections.remove(key)!=null)revision++;return;}
+        if(level.isOutsideBuildHeight(by)||level.isOutsideBuildHeight(by+15)){if(sections.remove(key)!=null)revision++;materials.remove(key);return;}
         int[] data=new int[4096],ids=new int[4096];
         var pos=new BlockPos.MutableBlockPos();
         for(int dy=0;dy<16;dy++)for(int dz=0;dz<16;dz++)for(int dx=0;dx<16;dx++){

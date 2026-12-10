@@ -23,8 +23,8 @@ final class LightCommands {
         throw NO_LAMP.create();
     }
     private static int info(CommandContext<CommandSourceStack> c,ProbeLampEntity entity){
-        LampSpec s=entity.spec();
-        c.getSource().sendSuccess(()->Component.literal(String.format(java.util.Locale.ROOT,"Industrial lamp: power=%d, color=#%06X, range=%d, beam=%d deg",s.power(),s.color(),s.range(),s.beam())),false);
+        LampSpec s=entity.spec(),effective=GlobalLights.get(c.getSource().getLevel()).apply(s);
+        c.getSource().sendSuccess(()->Component.literal(String.format(java.util.Locale.ROOT,"Industrial lamp: power=%d, color=#%06X, range=%d, beam=%d deg",s.power(),s.color(),s.range(),s.beam())+(effective.equals(s)?"":"; effective="+effective)),false);
         return 1;
     }
     private static int globalInfo(CommandContext<CommandSourceStack> c){
