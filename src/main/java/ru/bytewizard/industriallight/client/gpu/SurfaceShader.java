@@ -52,7 +52,7 @@ final class SurfaceShader {
             vec3 p=positionAt(pixel,min(d,0.999999));
             vec3 dx=dFdx(p),dy=dFdy(p);
             if(d>=0.999999){
-                if(hasBloom!=0)result=vec4(toSrgb(toLinear(base.rgb)+bloomAt(pixel)),base.a);
+                if(hasBloom!=0)result=vec4(toSrgb(toLinear(base.rgb)+(vec3(1)-toLinear(base.rgb))*(vec3(1)-exp(-max(bloomAt(pixel),vec3(0))))),base.a);
                 return;
             }
             if(!validPosition(p))return;
@@ -86,14 +86,12 @@ final class SurfaceShader {
             if(peak>0.0){
                 vec3 chroma=lighting.rgb/peak;
                 float tint=0.78*smoothstep(0.0,0.48,peak);
-                linear*=mix(vec3(1),chroma,tint)*(vec3(1)+lighting.rgb*0.35);
-                // The vanilla scene already contains scalar light. Correct only missing
-                // radiance using the actual server field and a bounded material albedo estimate.
-                // No ambient floor: a zero field remains exactly the original scene.
-                if(normalValid&&kind(material)==1u&&!fixture(material)){
-                    vec3 diffuse=linearAlbedo(material)*lighting.rgb*.24;
-                    linear=max(linear,diffuse);
-                }
+                // The block-light adapter supplies the scalar response before this pass.
+                // Never replace a dark texel with a map-color/voxel-average floor.
+                linear*=mix(vec3(1),chroma,tint);
+                // Monotonic, bounded gain: white stays white and adjacent texels keep
+                // their contrast even when many lights saturate the scalar field.
+                linear+=linear*(vec3(1)-linear)*lighting.rgb*.35;
             }
             if(e>0.0){
                 // Preserve base fixture detail instead of replacing its entire face with a flat RGB value.
@@ -102,7 +100,10 @@ final class SurfaceShader {
                 vec3 emitted=emitter*(.45+.55*detail);
                 linear=mix(linear,max(linear*.15,emitted),smoothstep(0.0,.3,e)*.85);
             }
-            linear+=extra;
+            // Compress only additional effects into remaining highlight headroom.
+            // Avoid hard clipping large regions to a constant RGB value.
+            linear=clamp(linear,0.0,1.0);
+            linear+=(vec3(1)-linear)*(vec3(1)-exp(-max(extra,vec3(0))));
             result=vec4(toSrgb(linear),base.a);
         }
         """;

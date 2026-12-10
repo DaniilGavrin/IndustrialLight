@@ -67,6 +67,16 @@ public final class LightMathCheck {
         check(!ru.bytewizard.industriallight.network.SectionRuns.useRle(ru.bytewizard.industriallight.network.SectionRuns.runs(cells)),"dense fallback");
         boolean rejected=false;try{ru.bytewizard.industriallight.network.SectionRuns.decode(new int[]{4097,0});}catch(IllegalArgumentException ex){rejected=true;}
         check(rejected,"malformed RLE rejected");
-        System.out.println("LightMath, BounceGrid, VolumeLayout, LampSpec, transmission and SectionRuns checks passed");
+        // Adjacent nibble order, vanilla preservation, and section-edge mapping.
+        byte[] nibbles=new byte[2048];nibbles[0]=(byte)0x93;
+        int[] overlay=new int[4096];overlay[0]=LightMath.pack(.8,0xffffff);overlay[1]=LightMath.pack(.2,0xffffff);
+        overlay[4095]=LightMath.pack(1,0xffffff);
+        BlockLightNibbles.overlay(nibbles,overlay);
+        check((nibbles[0]&255)==0x9c,"max of vanilla and industrial, two adjacent cells");
+        check((nibbles[2047]&255)==0xf0,"last section cell");
+        check(nibbles[1]==0&&LightMath.level(overlay[0])==12,"no leakage or source mutation");
+        for(int size:new int[]{5,7,9})for(int origin=-9;origin<=9;origin++)for(int i=0;i<size*16;i++)
+            check(VolumeLayout.physical(i,origin,size)==Math.floorMod(origin*16+i,size*16),"configurable ring address");
+        System.out.println("LightMath, BounceGrid, VolumeLayout, LampSpec, transmission, SectionRuns and BlockLightNibbles checks passed");
     }
 }

@@ -7,6 +7,10 @@ import java.util.Map;
 /** Immutable section arrays are published together. Readers may be lighting or render workers. */
 public final class LightField {
     private volatile Map<Long,int[]> sections=Map.of();
+    private final boolean renderLayers;
+    public LightField(){this(false);}
+    public LightField(boolean renderLayers){this.renderLayers=renderLayers;}
+    public boolean renderLayers(){return renderLayers;}
     public static long section(BlockPos p){return SectionPos.asLong(p.getX()>>4,p.getY()>>4,p.getZ()>>4);}
     public static int index(BlockPos p){return ((p.getY()&15)<<8)|((p.getZ()&15)<<4)|(p.getX()&15);}
     public int sample(BlockPos p){

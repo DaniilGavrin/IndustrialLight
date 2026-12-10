@@ -16,11 +16,10 @@ public final class ClientField {
     public static void use(Level next){
         if(level==next)return;
         if(level!=null&&field!=null)field.publish(Map.of());
-        level=next;sections.clear();dirty.clear();field=new LightField();
+        level=next;sections.clear();dirty.clear();field=new LightField(true);
         if(next!=null){
             var engine=next.getLightEngine();
             if((Object)engine instanceof FieldAccess a)a.industriallight$bind(field);
-            if(engine.getLayerListener(LightLayer.BLOCK) instanceof FieldAccess a)a.industriallight$bind(field);
         }
     }
     public static void accept(Player p,SectionPacket packet){

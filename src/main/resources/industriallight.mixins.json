@@ -5,8 +5,7 @@
   "compatibilityLevel": "JAVA_21",
   "mixins": [
     "LevelMixin",
-    "LevelLightEngineMixin",
-    "LightEngineMixin"
+    "LevelLightEngineMixin"
   ],
   "client": [
     "ClientLevelMixin"

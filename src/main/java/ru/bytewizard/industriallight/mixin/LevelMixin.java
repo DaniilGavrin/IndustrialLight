@@ -39,7 +39,7 @@ public abstract class LevelMixin {
                 &&ru.bytewizard.industriallight.material.MaterialEncoding.encode(server,pos,previous)==ru.bytewizard.industriallight.material.MaterialEncoding.encode(server,pos,current))return;
             // Removing a colliding obstacle cannot introduce a new blocker. Keep the last
             // committed light while rebuilding; old diffuse reflection may briefly persist.
-            if(!oldShape.get().isEmpty()&&current.isAir()&&!previous.is(ru.bytewizard.industriallight.IndustrialLight.PROBE.get())){
+            if(!oldShape.get().isEmpty()&&current.isAir()){
                 WorldLights.changed(server,pos,false);return;
             }
         }

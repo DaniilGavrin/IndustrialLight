@@ -14,7 +14,7 @@ final class SurfaceGeometryGlsl {
             vec4 p=inverseViewProjection*vec4(uv*2.0-1.0,d*2.0-1.0,1.0);
             return p.xyz/p.w;
         }
-        bool validPosition(vec3 p){return !any(isnan(p))&&!any(isinf(p))&&length(p)<=72.0;}
+        bool validPosition(vec3 p){return !any(isnan(p))&&!any(isinf(p))&&length(p)<=128.0;}
         float depthAt(ivec2 pixel){return texelFetch(sceneDepth,clamp(pixel,ivec2(0),extent-1),0).r;}
         // Choose the closer depth neighbour on each axis instead of quad derivatives across silhouettes.
         vec3 axisDelta(ivec2 pixel,ivec2 axis,float d,vec3 p){

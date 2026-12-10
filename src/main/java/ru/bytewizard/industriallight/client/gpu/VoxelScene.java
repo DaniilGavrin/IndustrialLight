@@ -66,7 +66,7 @@ final class VoxelScene {
         List<Long> pending=new ArrayList<>();
         for(int dy=0;dy<FieldVolume.SECTIONS;dy++)for(int dz=0;dz<FieldVolume.SECTIONS;dz++)for(int dx=0;dx<FieldVolume.SECTIONS;dx++){
             long key=SectionPos.asLong(x+dx,y+dy,z+dz);
-            if(!sampled.containsKey(key)||clock-sampled.get(key)>=160||dirty.contains(key))pending.add(key);
+            if(!sampled.containsKey(key)||clock-sampled.get(key)>=Math.max(160,(FieldVolume.SLOTS+BUDGET-1)/BUDGET+40)||dirty.contains(key))pending.add(key);
         }
         pending.sort(Comparator.<Long>comparingInt(k->dirty.contains(k)?0:sampled.containsKey(k)?2:1)
             .thenComparingInt(k->{int a=SectionPos.x(k)-x-r,b=SectionPos.y(k)-y-r,c=SectionPos.z(k)-z-r;return a*a+b*b+c*c;}));

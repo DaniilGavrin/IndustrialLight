@@ -40,7 +40,8 @@ public final class WorldLights {
     private final ArrayDeque<Source> queue=new ArrayDeque<>();
     private record Mutation(BlockPos pos,boolean discard){}
     private final ConcurrentLinkedQueue<Mutation> changes=new ConcurrentLinkedQueue<>();
-    private final ConcurrentLinkedQueue<ChunkPos> chunks=new ConcurrentLinkedQueue<>();
+    private record ChunkChange(ChunkPos pos,boolean discard){}
+    private final ConcurrentLinkedQueue<ChunkChange> chunks=new ConcurrentLinkedQueue<>();
     private boolean bound;
     private int activeGrids;
     private long solvedCells;
@@ -80,10 +81,10 @@ public final class WorldLights {
     public static void changed(ServerLevel level,BlockPos pos){changed(level,pos,true);}
     public static void changed(ServerLevel level,BlockPos pos,boolean discard){WorldLights w=existing(level);if(w!=null&&w.sourceIndex.containsKey(LightField.section(pos)))w.changes.add(new Mutation(pos.immutable(),discard));}
     public static void chunkLoad(ChunkEvent.Load event){
-        if(event.getLevel() instanceof ServerLevel level){WorldLights w=existing(level);if(w!=null)w.chunks.add(event.getChunk().getPos());}
+        if(event.getLevel() instanceof ServerLevel level){WorldLights w=existing(level);if(w!=null)w.chunks.add(new ChunkChange(event.getChunk().getPos(),false));}
     }
     public static void chunkUnload(ChunkEvent.Unload event){
-        if(event.getLevel() instanceof ServerLevel level){WorldLights w=existing(level);if(w!=null)w.chunks.add(event.getChunk().getPos());}
+        if(event.getLevel() instanceof ServerLevel level){WorldLights w=existing(level);if(w!=null)w.chunks.add(new ChunkChange(event.getChunk().getPos(),true));}
     }
     public static void levelUnload(LevelEvent.Unload event){
         if(event.getLevel() instanceof ServerLevel level)WORLDS.remove(level);
@@ -124,7 +125,6 @@ public final class WorldLights {
         if(bound)return;
         var engine=level.getLightEngine();
         if((Object)engine instanceof FieldAccess access)access.industriallight$bind(field);
-        if(engine.getLayerListener(LightLayer.BLOCK) instanceof FieldAccess access)access.industriallight$bind(field);
         bound=true;
     }
     private void index(Source s,boolean add){
@@ -187,9 +187,10 @@ public final class WorldLights {
             }
         }
         invalidatedBlocks.clear();
-        for(ChunkPos c;(c=chunks.poll())!=null;){
+        for(ChunkChange change;(change=chunks.poll())!=null;){
+            ChunkPos c=change.pos();
             for(Source s:sources.values())if(s.pos.getX()+GRID_RADIUS>=c.getMinBlockX()&&s.pos.getX()-GRID_RADIUS<=c.getMaxBlockX()
-                &&s.pos.getZ()+GRID_RADIUS>=c.getMinBlockZ()&&s.pos.getZ()-GRID_RADIUS<=c.getMaxBlockZ()){invalidate(s,true);}
+                &&s.pos.getZ()+GRID_RADIUS>=c.getMinBlockZ()&&s.pos.getZ()-GRID_RADIUS<=c.getMaxBlockZ()){invalidate(s,change.discard());}
         }
         for(var it=sources.values().iterator();it.hasNext();){
             Source s=it.next();
@@ -274,7 +275,15 @@ public final class WorldLights {
         int dx=n%SIZE-GRID_RADIUS,dz=(n/SIZE)%SIZE-GRID_RADIUS,dy=n/(SIZE*SIZE);
         BlockPos target=s.pos.offset(dx,-dy,dz);
         if(level.isOutsideBuildHeight(target)||!loaded(level,s.pos,target))return;
-        Vec3 end=Vec3.atCenterOf(target);
+        // A cell containing farmland or a bottom slab still contains free air above
+        // its collision shape. Sample that air, not the solid center of the block.
+        var shape=level.getBlockState(target).getCollisionShape(level,target);
+        double y=.5;
+        if(!shape.isEmpty()){
+            double top=shape.max(Direction.Axis.Y);
+            if(top>=.5&&top<1.0)y=(top+1.0)*.5;
+        }
+        Vec3 end=new Vec3(target.getX()+.5,target.getY()+y,target.getZ()+.5);
         int packed=segment(level,s,s.pos,end);
         if(s.extended){
             BlockPos second=s.pos.relative(s.facing);
