@@ -134,7 +134,7 @@ public final class SurfacePass {
                 glUniform1i(loc("sceneColor"),0);glUniform1i(loc("sceneDepth"),1);glUniform1i(loc("field"),2);glUniform1i(loc("geometry"),3);
                 glUniformMatrix4fv(loc("inverseViewProjection"),false,inv.get(stack.mallocFloat(16)));
                 glUniform3f(loc("cameraLocal"),(float)(cam.x-volume.x*16.0),(float)(cam.y-volume.y*16.0),(float)(cam.z-volume.z*16.0));
-                glUniform2i(loc("extent"),w,h);glUniform1i(loc("surfaceMode"),mode.ordinal());
+                glUniform2i(loc("extent"),w,h);glUniform3i(loc("volumeOffset"),volume.offsetX(),volume.offsetY(),volume.offsetZ());glUniform1i(loc("surfaceMode"),mode.ordinal());
                 glUniform1i(loc("rayCount"),quality.rays);glUniform1f(loc("rayRange"),quality.range);glUniform1i(loc("fogSteps"),quality.fog);
                 glDrawArrays(GL_TRIANGLES,0,3);
                 // No sampling a color/depth attachment of the current draw framebuffer.

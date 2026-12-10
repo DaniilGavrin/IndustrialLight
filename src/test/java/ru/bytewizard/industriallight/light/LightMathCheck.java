@@ -23,6 +23,11 @@ public final class LightMathCheck {
         check(grid.gather(receiver,grid.direct,6)==0,"unknown blocks bounce");
         grid.material[receiver]=0x01808080;
         check(grid.gather(receiver,grid.direct,6)==0,"solid cannot receive light");
-        System.out.println("LightMath and BounceGrid checks passed");
+        check(VolumeLayout.slot(-1,5)==4,"negative section");
+        check(VolumeLayout.physical(16,-2,5)==VolumeLayout.physical(0,-1,5),"overlap stays in place");
+        check(VolumeLayout.physical(79,4,5)==63,"wrap at end");
+        for(int origin=-9;origin<=9;origin++)for(int i=0;i<80;i++)
+            check(VolumeLayout.physical(i,origin,5)==Math.floorMod(origin*16+i,80),"ring address");
+        System.out.println("LightMath, BounceGrid and VolumeLayout checks passed");
     }
 }

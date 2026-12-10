@@ -12,6 +12,7 @@ final class SurfaceShader {
         uniform mat4 inverseViewProjection;
         uniform vec3 cameraLocal;
         uniform ivec2 extent;
+        uniform ivec3 volumeOffset;
         uniform int surfaceMode;
         uniform int rayCount;
         uniform float rayRange;
@@ -24,20 +25,21 @@ final class SurfaceShader {
             return p.xyz/p.w;
         }
         bool inside(ivec3 cell) {
-            return all(greaterThanEqual(cell,ivec3(0)))&&all(lessThan(cell,ivec3(80)));
+            return all(greaterThanEqual(cell,ivec3(0)))&&all(lessThan(cell,textureSize(field,0).xzy));
         }
+        ivec3 physical(ivec3 cell){return ((cell+volumeOffset)%textureSize(field,0).xzy).xzy;}
         vec3 unpackRgb(uint v) {
             return vec3(float((v>>16u)&255u),float((v>>8u)&255u),float(v&255u))/255.0;
         }
         vec4 sampleField(vec3 p) {
             ivec3 cell=ivec3(floor(p));
             if(!inside(cell))return vec4(0.0);
-            uint v=texelFetch(field,cell.xzy,0).r;
+            uint v=texelFetch(field,physical(cell),0).r;
             return vec4(unpackRgb(v),float(v>>24u)/15.0);
         }
         uint materialAt(ivec3 cell) {
             if(!inside(cell))return 0x02000000u;
-            return texelFetch(geometry,cell.xzy,0).r;
+            return texelFetch(geometry,physical(cell),0).r;
         }
         uint kind(uint v) {return (v>>24u)&3u;}
         float roughness(uint v){return kind(v)==1u?max(0.08,float((v>>27u)&31u)/31.0):0.8;}
