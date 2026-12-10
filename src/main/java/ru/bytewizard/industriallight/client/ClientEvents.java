@@ -21,6 +21,12 @@ public final class ClientEvents {
         if(mc.level!=null)for(long k:ClientField.takeDirty(16))
             mc.levelRenderer.setSectionDirtyWithNeighbors(SectionPos.x(k),SectionPos.y(k),SectionPos.z(k));
     }
+    @SubscribeEvent public static void chunkLoad(net.neoforged.neoforge.event.level.ChunkEvent.Load e){
+        if(e.getLevel() instanceof net.minecraft.client.multiplayer.ClientLevel)ru.bytewizard.industriallight.client.gpu.SceneChanges.chunk(e.getChunk().getPos().x,e.getChunk().getPos().z);
+    }
+    @SubscribeEvent public static void chunkUnload(net.neoforged.neoforge.event.level.ChunkEvent.Unload e){
+        if(e.getLevel() instanceof net.minecraft.client.multiplayer.ClientLevel)ru.bytewizard.industriallight.client.gpu.SceneChanges.chunk(e.getChunk().getPos().x,e.getChunk().getPos().z);
+    }
     @SubscribeEvent public static void render(RenderLevelStageEvent event){
         if(event.getStage()==RenderLevelStageEvent.Stage.AFTER_LEVEL){GpuDiagnostics.runIfRequested();SurfacePass.render(event);}
     }

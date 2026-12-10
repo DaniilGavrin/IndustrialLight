@@ -10,6 +10,9 @@ import static org.lwjgl.opengl.GL32C.*;
 final class FieldVolume implements AutoCloseable {
     static final int SECTIONS=5,SIZE=SECTIONS*16,BYTES=SIZE*SIZE*SIZE*4;
     private static final int[] UNPACK={GL_UNPACK_ALIGNMENT,GL_UNPACK_ROW_LENGTH,GL_UNPACK_IMAGE_HEIGHT,GL_UNPACK_SKIP_ROWS,GL_UNPACK_SKIP_PIXELS,GL_UNPACK_SKIP_IMAGES,GL_UNPACK_SWAP_BYTES};
+    private final int empty;
+    FieldVolume(){this(0);}
+    FieldVolume(int empty){this.empty=empty;}
     private final Map<Long,int[]> uploaded=new HashMap<>();
     private IntBuffer staging;
     int texture,x,y,z;
@@ -38,7 +41,7 @@ final class FieldVolume implements AutoCloseable {
                 int[] cells=snapshot.get(key);
                 if(!reset&&uploaded.get(key)==cells)continue;
                 staging.clear();
-                if(cells==null)for(int i=0;i<4096;i++)staging.put(0);else staging.put(cells);
+                if(cells==null)for(int i=0;i<4096;i++)staging.put(empty);else staging.put(cells);
                 staging.flip();
                 glTexSubImage3D(GL_TEXTURE_3D,0,dx*16,dz*16,dy*16,16,16,16,GL_RED_INTEGER,GL_UNSIGNED_INT,staging);
                 if(cells==null)uploaded.remove(key);else uploaded.put(key,cells);

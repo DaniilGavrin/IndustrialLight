@@ -1,0 +1,71 @@
+package ru.bytewizard.industriallight.client.gpu;
+
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.SectionPos;
+import net.minecraft.world.level.chunk.status.ChunkStatus;
+import ru.bytewizard.industriallight.material.MaterialEncoding;
+import java.util.*;
+
+/** Main-thread cache. Unavailable geometry is opaque and nonreflecting.
+ * Two sections per client tick; dirty and nearby sections take precedence.
+ */
+final class VoxelScene {
+    private static final int BUDGET=2;
+    private final Map<Long,int[]> sections=new HashMap<>();
+    private final Map<Long,Long> sampled=new HashMap<>();
+    private final Set<Long> dirty=new LinkedHashSet<>();
+    private ClientLevel world;
+    private int x,y,z;
+    private boolean positioned;
+    private long clock,scans;
+    void reset(){world=null;sections.clear();sampled.clear();dirty.clear();positioned=false;}
+    void invalidate(long key){if(positioned&&inside(key)){sections.remove(key);sampled.remove(key);dirty.add(key);}}
+    void invalidateChunk(int cx,int cz){
+        if(!positioned||cx<x||cx>=x+FieldVolume.SECTIONS||cz<z||cz>=z+FieldVolume.SECTIONS)return;
+        for(int sy=y;sy<y+FieldVolume.SECTIONS;sy++)invalidate(SectionPos.asLong(cx,sy,cz));
+    }
+    private boolean inside(long k){
+        return SectionPos.x(k)>=x&&SectionPos.x(k)<x+FieldVolume.SECTIONS
+            &&SectionPos.y(k)>=y&&SectionPos.y(k)<y+FieldVolume.SECTIONS
+            &&SectionPos.z(k)>=z&&SectionPos.z(k)<z+FieldVolume.SECTIONS;
+    }
+    void tick(ClientLevel level,BlockPos camera){
+        if(world!=level){reset();world=level;}
+        clock++;
+        int r=FieldVolume.SECTIONS/2,ox=(camera.getX()>>4)-r,oy=(camera.getY()>>4)-r,oz=(camera.getZ()>>4)-r;
+        if(!positioned||x!=ox||y!=oy||z!=oz){
+            x=ox;y=oy;z=oz;positioned=true;
+            sections.keySet().removeIf(k->!inside(k));sampled.keySet().removeIf(k->!inside(k));dirty.removeIf(k->!inside(k));
+        }
+        List<Long> pending=new ArrayList<>();
+        for(int dy=0;dy<FieldVolume.SECTIONS;dy++)for(int dz=0;dz<FieldVolume.SECTIONS;dz++)for(int dx=0;dx<FieldVolume.SECTIONS;dx++){
+            long key=SectionPos.asLong(x+dx,y+dy,z+dz);
+            if(!sampled.containsKey(key)||clock-sampled.get(key)>=160||dirty.contains(key))pending.add(key);
+        }
+        pending.sort(Comparator.<Long>comparingInt(k->dirty.contains(k)?0:sampled.containsKey(k)?2:1)
+            .thenComparingInt(k->{int a=SectionPos.x(k)-x-r,b=SectionPos.y(k)-y-r,c=SectionPos.z(k)-z-r;return a*a+b*b+c*c;}));
+        for(int i=0;i<Math.min(BUDGET,pending.size());i++)scan(level,pending.get(i));
+    }
+    private void scan(ClientLevel level,long key){
+        dirty.remove(key);sampled.put(key,clock);
+        int sx=SectionPos.x(key),sy=SectionPos.y(key),sz=SectionPos.z(key);
+        var chunk=level.getChunkSource().getChunk(sx,sz,ChunkStatus.FULL,false);
+        if(chunk==null){sections.remove(key);return;}
+        int by=sy*16;
+        if(level.isOutsideBuildHeight(by)||level.isOutsideBuildHeight(by+15)){sections.remove(key);return;}
+        int[] data=new int[4096];
+        var pos=new BlockPos.MutableBlockPos();
+        for(int dy=0;dy<16;dy++)for(int dz=0;dz<16;dz++)for(int dx=0;dx<16;dx++){
+            pos.set(sx*16+dx,by+dy,sz*16+dz);
+            var state=chunk.getBlockState(pos);
+            data[(dy<<8)|(dz<<4)|dx]=MaterialEncoding.encode(level,pos,state);
+        }
+        int[] previous=sections.get(key);
+        if(!Arrays.equals(previous,data))sections.put(key,data);
+        scans++;
+    }
+    Map<Long,int[]> snapshot(){return sections;}
+    int size(){return sections.size();}
+    long scans(){return scans;}
+}
