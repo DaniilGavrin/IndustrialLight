@@ -4,7 +4,6 @@ import com.mojang.logging.LogUtils;
 import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.phys.Vec3;
-import net.neoforged.fml.ModList;
 import net.neoforged.neoforge.client.event.RenderLevelStageEvent;
 import org.joml.Matrix4f;
 import org.lwjgl.opengl.GL;
@@ -31,20 +30,23 @@ public final class SurfacePass {
     private static final FieldVolume materialIds=new FieldVolume();
     private static boolean pbrEnabled=true;
     private static int idleTicks;
-    public static void pbr(boolean enabled){pbrEnabled=enabled;effects.invalidate();}
+    public static void pbr(boolean enabled){pbrEnabled=enabled;resetHistory();}
     public static void reloadMaterials(){scene.atlas.reset();scene.reset();effects.invalidate();}
     private static boolean tracingMode(){return effectiveMode()==Mode.TRACE||effectiveMode()==Mode.PATH;}
     private static final EffectTargets effects=new EffectTargets();
+    private static final FrameStats frameStats=new FrameStats();
+    public static void resetBenchmark(){frameStats.reset();}
+    private static void resetHistory(){effects.invalidate();frameStats.reset();}
     private static boolean fogEnabled=true,bloomEnabled=true,temporalEnabled=true,adaptiveSampling=true;
     private static boolean diffuseCache=true;
-    public static void sampling(boolean adaptive){adaptiveSampling=adaptive;effects.invalidate();}
-    public static void diffuseCache(boolean enabled){diffuseCache=enabled;effects.invalidate();}
+    public static void sampling(boolean adaptive){adaptiveSampling=adaptive;resetHistory();}
+    public static void diffuseCache(boolean enabled){diffuseCache=enabled;resetHistory();}
     private static float fogDensity=0.003f;
-    public static void quality(Quality next){quality=next;effects.invalidate();}
-    public static void fog(boolean enabled){fogEnabled=enabled;effects.invalidate();}
-    public static void bloom(boolean enabled){bloomEnabled=enabled;effects.invalidate();}
-    public static void temporal(boolean enabled){temporalEnabled=enabled;effects.invalidate();}
-    public static void density(float value){fogDensity=Math.max(0,Math.min(.02f,value));effects.invalidate();}
+    public static void quality(Quality next){quality=next;resetHistory();}
+    public static void fog(boolean enabled){fogEnabled=enabled;resetHistory();}
+    public static void bloom(boolean enabled){bloomEnabled=enabled;resetHistory();}
+    public static void temporal(boolean enabled){temporalEnabled=enabled;resetHistory();}
+    public static void density(float value){fogDensity=Math.max(0,Math.min(.02f,value));resetHistory();}
     private static Mode effectiveMode(){
         if((mode==Mode.TRACE||mode==Mode.PATH)&&(!GpuDiagnostics.traceReady()||traceFailed))return Mode.LIGHT;
         return mode==Mode.PATH&&pathFailed?Mode.TRACE:mode;
@@ -70,14 +72,14 @@ public final class SurfacePass {
         }
         """;
     private SurfacePass(){}
-    public static void mode(Mode next){mode=next;failed=false;traceFailed=false;pathFailed=false;effects.invalidate();detail="mode "+next;idleTicks=0;}
+    public static void mode(Mode next){mode=next;failed=false;traceFailed=false;pathFailed=false;resetHistory();detail="mode "+next;idleTicks=0;}
     public static String status(){
         return String.format(java.util.Locale.ROOT,"Surface=%s/%s (%s), GPU light=%d, voxel sections=%d/%d, scans=%d, uploads=%d/%d, allocated=%.2f MiB, effects=%dx%d, fog=%s, bloom=%s, temporal=%s, CPU submit=%.3f ms, GPU elapsed=%s (effects=%s, composite=%s)",
-            mode,quality,detail,volume.sections(),geometry.sections(),scene.size(),scene.scans(),volume.uploads,geometry.uploads,((volume.texture!=0?FieldVolume.BYTES:0)+(geometry.texture!=0?FieldVolume.BYTES:0)+(materialIds.texture!=0?FieldVolume.BYTES:0)+(scene.atlas.texture!=0?PbrAtlas.BYTES:0)+(long)width*height*8+effects.bytes())/1048576.0,effects.width,effects.height,fogEnabled?fogDensity:0,bloomEnabled,temporalEnabled,cpuMs,timer.status(),effectsTimer.status(),compositeTimer.status())+"; PBR="+pbrEnabled+", "+scene.atlas.status()+", path bounces="+(effectiveMode()==Mode.PATH?quality.bounces:0)+", sampling="+(adaptiveSampling&&temporalEnabled?"adaptive":"full")+", diffuse cache="+(diffuseCache&&adaptiveSampling&&temporalEnabled)+", history frame="+effects.frame;
+            mode,quality,detail,volume.sections(),geometry.sections(),scene.size(),scene.scans(),volume.uploads,geometry.uploads,((volume.texture!=0?FieldVolume.BYTES:0)+(geometry.texture!=0?FieldVolume.BYTES:0)+(materialIds.texture!=0?FieldVolume.BYTES:0)+(scene.atlas.texture!=0?PbrAtlas.BYTES:0)+(long)width*height*8+effects.bytes())/1048576.0,effects.width,effects.height,fogEnabled?fogDensity:0,bloomEnabled,temporalEnabled,cpuMs,timer.status(),effectsTimer.status(),compositeTimer.status())+"; PBR="+pbrEnabled+", "+scene.atlas.status()+", path bounces="+(effectiveMode()==Mode.PATH?quality.bounces:0)+", sampling="+(adaptiveSampling&&temporalEnabled?"adaptive":"full")+", diffuse cache="+(diffuseCache&&adaptiveSampling&&temporalEnabled)+", history frame="+effects.frame+"; "+frameStats.status();
     }
     public static void tick(){
         var mc=Minecraft.getInstance();
-        if(world!=mc.level){release();scene.reset();scene.atlas.reset();world=mc.level;failed=false;traceFailed=false;pathFailed=false;idleTicks=0;}
+        if(world!=mc.level){release();frameStats.reset();scene.reset();scene.atlas.reset();world=mc.level;failed=false;traceFailed=false;pathFailed=false;idleTicks=0;}
         if(mode==Mode.OFF||ClientField.size()==0){
             SceneChanges.apply(scene,null);
             if(++idleTicks==100||mode==Mode.OFF){releaseBuffers();scene.reset();}
@@ -94,12 +96,13 @@ public final class SurfacePass {
     }
     public static void render(RenderLevelStageEvent event){
         var mc=Minecraft.getInstance();
+        if(mc.level!=null&&!mc.isPaused())frameStats.record(System.nanoTime());else frameStats.pause();
         if(mode==Mode.OFF||failed)return;
         if(!GpuDiagnostics.fieldReady()){detail="GPU field probe unavailable";return;}
         if(mc.level==null||ClientField.size()==0){detail="no light sections";return;}
         // An external shader pipeline owns its own depth/color targets. Do not write to it.
-        if(Minecraft.useShaderTransparency()||ModList.get().isLoaded("iris")||ModList.get().isLoaded("oculus")){
-            detail="external/fabulous pipeline: vanilla fallback";return;
+        if(Minecraft.useShaderTransparency()||ExternalShaders.blocksSurface()){
+            effects.invalidate();detail="active/unknown external or fabulous pipeline: vanilla fallback";return;
         }
         var target=mc.getMainRenderTarget();
         int w=target.width,h=target.height;

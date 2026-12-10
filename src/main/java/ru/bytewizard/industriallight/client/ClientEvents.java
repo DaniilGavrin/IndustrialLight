@@ -68,6 +68,7 @@ public final class ClientEvents {
             .then(Commands.literal("sampling")
                 .then(Commands.literal("adaptive").executes(c->{SurfacePass.sampling(true);return 1;}))
                 .then(Commands.literal("full").executes(c->{SurfacePass.sampling(false);return 1;})))
+            .then(Commands.literal("benchmark").then(Commands.literal("reset").executes(c->{SurfacePass.resetBenchmark();return 1;})))
             .then(Commands.literal("gpu").executes(c->{
                 GpuDiagnostics.request();
                 c.getSource().sendSuccess(()->Component.literal("GPU self-test requested; see latest.log or /industriallightclient status"),false);return 1;
