@@ -96,7 +96,7 @@ public final class SurfacePass {
             release();
         }
     }
-    private static boolean draw(RenderLevelStageEvent e,int w,int h,int main,int scene,int depth){
+    private static boolean draw(RenderLevelStageEvent e,int w,int h,int main,int sceneColorTexture,int depth){
         var cam=e.getCamera().getPosition();
         BlockPos at=BlockPos.containing(cam);
         Matrix4f inv=new Matrix4f(e.getProjectionMatrix()).mul(e.getModelViewMatrix()).invert();
@@ -129,7 +129,7 @@ public final class SurfacePass {
                 for(int i=0;i<4;i++)if(samplerObjects)org.lwjgl.opengl.GL33C.glBindSampler(i,0);
                 glBindFramebuffer(GL_FRAMEBUFFER,fbo);glViewport(0,0,w,h);
                 glUseProgram(program);glBindVertexArray(vao);
-                glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,scene);
+                glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,sceneColorTexture);
                 glActiveTexture(GL_TEXTURE1);glBindTexture(GL_TEXTURE_2D,depth);
                 glActiveTexture(GL_TEXTURE2);glBindTexture(GL_TEXTURE_3D,volume.texture);
                 glActiveTexture(GL_TEXTURE3);glBindTexture(GL_TEXTURE_3D,needsGeometry()?geometry.texture:volume.texture);
