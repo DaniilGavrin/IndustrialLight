@@ -27,7 +27,7 @@ public final class WorldLights {
     private int giBounces=1,shadowSamples=1;
     private long settingsRevision=Long.MIN_VALUE;
     private GlobalLights settings;
-    private static final int GI_RANGE=6, GRID_CELLS=SIZE*SIZE*(RADIUS+1);
+    private static final int GI_RANGE=6, GI_ABOVE=GI_RANGE, GRID_HEIGHT=RADIUS+1+GI_ABOVE, GRID_CELLS=SIZE*SIZE*GRID_HEIGHT;
     private static final int MAX_ACTIVE_GRIDS=4;
     private static final Map<ServerLevel,WorldLights> WORLDS=Collections.synchronizedMap(new IdentityHashMap<>());
     private final LightField field=new LightField();
@@ -95,7 +95,7 @@ public final class WorldLights {
     public static void forgetPlayer(java.util.UUID player){synchronized(WORLDS){for(WorldLights w:WORLDS.values())w.sync.forget(player);}}
     public static String stats(ServerLevel level){
         WorldLights w=existing(level);
-        return w==null?"sources=0, pending=0, sections=0":"sources="+w.sources.size()+", pending="+w.queue.size()+", sections="+w.field.sections()+", GI bounces="+w.giBounces+", shadow samples="+w.shadowSamples+", active grids="+w.activeGrids+", processed cells="+w.solvedCells+", solver ms="+String.format(java.util.Locale.ROOT,"%.3f",w.solverMs)+", "+w.sync.stats();
+        return w==null?"sources=0, pending=0, sections=0":"sources="+w.sources.size()+", pending="+w.queue.size()+", sections="+w.field.sections()+", GI bounces="+w.giBounces+", shadow samples="+w.shadowSamples+", GI above="+GI_ABOVE+", active grids="+w.activeGrids+", processed cells="+w.solvedCells+", solver ms="+String.format(java.util.Locale.ROOT,"%.3f",w.solverMs)+", "+w.sync.stats();
     }
     /** Read-only scan of published fields, bounded to 27 nearest sections. */
     public static String giReport(ServerLevel level,BlockPos near){
@@ -125,7 +125,7 @@ public final class WorldLights {
     }
     private void index(Source s,boolean add){
         for(int x=(s.pos.getX()-RADIUS)>>4;x<=(s.pos.getX()+RADIUS)>>4;x++)
-            for(int y=(s.pos.getY()-RADIUS)>>4;y<=s.pos.getY()>>4;y++)
+            for(int y=(s.pos.getY()-RADIUS)>>4;y<=(s.pos.getY()+GI_ABOVE)>>4;y++)
                 for(int z=(s.pos.getZ()-RADIUS)>>4;z<=(s.pos.getZ()+RADIUS)>>4;z++){
                     long key=net.minecraft.core.SectionPos.asLong(x,y,z);
                     if(add)sourceIndex.computeIfAbsent(key,k->new HashSet<>()).add(s);
@@ -186,7 +186,7 @@ public final class WorldLights {
             if(!s.spec.emitting())continue;
             if(s.phase==1&&s.grid==null){
                 if(activeGrids>=MAX_ACTIVE_GRIDS){enqueue(s);remaining--;continue;}
-                s.grid=new BounceGrid(SIZE,RADIUS+1,SIZE);activeGrids++;
+                s.grid=new BounceGrid(SIZE,GRID_HEIGHT,SIZE);activeGrids++;
             }
             int batch=Math.min(64,remaining);
             for(int i=0;i<batch&&s.phase<4;i++){step(level,s);solvedCells++;remaining--;if(s.phase==1&&s.grid==null)break;}
@@ -213,7 +213,7 @@ public final class WorldLights {
             }
             return;
         }
-        int n=s.cursor++,dx=n%SIZE-RADIUS,dz=n/SIZE%SIZE-RADIUS,dy=n/(SIZE*SIZE);
+        int n=s.cursor++,dx=n%SIZE-RADIUS,dz=n/SIZE%SIZE-RADIUS,dy=n/(SIZE*SIZE)-GI_ABOVE;
         BlockPos target=s.pos.offset(dx,-dy,dz);
         if(s.phase==1){
             if(!level.isOutsideBuildHeight(target)&&level.hasChunkAt(target)){

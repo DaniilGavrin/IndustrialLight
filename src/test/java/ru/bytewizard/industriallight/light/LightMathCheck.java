@@ -23,6 +23,16 @@ public final class LightMathCheck {
         check(grid.gather(receiver,grid.direct,6)==0,"unknown blocks bounce");
         grid.material[receiver]=0x01808080;
         check(grid.gather(receiver,grid.direct,6)==0,"solid cannot receive light");
+        BounceGrid diagonal=new BounceGrid(5,5,3);
+        java.util.Arrays.fill(diagonal.material,0);
+        int target=diagonal.index(1,1,1),wall=diagonal.index(3,3,1),lit=diagonal.index(2,2,1);
+        diagonal.material[wall]=0x01ffffff;diagonal.direct[lit]=LightMath.pack(1,0xffffff);
+        check(LightMath.level(diagonal.gather(target,diagonal.direct,6))>0,"diagonal diffuse bounce");
+        diagonal.material[diagonal.index(2,1,1)]=0x02000000;
+        check(diagonal.gather(target,diagonal.direct,6)==0,"diagonal blocked corner");
+        diagonal.material[diagonal.index(2,1,1)]=0;
+        diagonal.material[diagonal.index(1,2,1)]=0x01808080;
+        check(diagonal.gather(target,diagonal.direct,6)==0,"diagonal solid corner");
         check(VolumeLayout.slot(-1,5)==4,"negative section");
         check(VolumeLayout.physical(16,-2,5)==VolumeLayout.physical(0,-1,5),"overlap stays in place");
         check(VolumeLayout.physical(79,4,5)==63,"wrap at end");
