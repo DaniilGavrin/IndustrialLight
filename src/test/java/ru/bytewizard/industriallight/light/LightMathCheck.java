@@ -77,6 +77,14 @@ public final class LightMathCheck {
         check(nibbles[1]==0&&LightMath.level(overlay[0])==12,"no leakage or source mutation");
         for(int size:new int[]{5,7,9})for(int origin=-9;origin<=9;origin++)for(int i=0;i<size*16;i++)
             check(VolumeLayout.physical(i,origin,size)==Math.floorMod(origin*16+i,size*16),"configurable ring address");
-        System.out.println("LightMath, BounceGrid, VolumeLayout, LampSpec, transmission, SectionRuns and BlockLightNibbles checks passed");
+        int[] order=DirectOrder.nearestFirst(35,17,i->i%3!=0);
+        boolean[] seen=new boolean[35*35*17];int last=-1;
+        for(int i:order){
+            int x=i%35-17,z=i/35%35-17,y=i/(35*35),distance=x*x+y*y+z*z;
+            check(!seen[i]&&i%3!=0&&distance>=last,"near-first direct cell scheduling");
+            seen[i]=true;last=distance;
+        }
+        for(int i=0;i<seen.length;i++)check(seen[i]==(i%3!=0),"no missing direct cells");
+        System.out.println("LightMath, BounceGrid, VolumeLayout, LampSpec, transmission, SectionRuns, BlockLightNibbles and DirectOrder checks passed");
     }
 }

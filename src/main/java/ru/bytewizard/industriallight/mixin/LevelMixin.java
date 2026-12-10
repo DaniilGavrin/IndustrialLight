@@ -37,6 +37,13 @@ public abstract class LevelMixin {
                 &&previous.getValue(ru.bytewizard.industriallight.ProbeLamp.TAIL)==current.getValue(ru.bytewizard.industriallight.ProbeLamp.TAIL))return;
             if(previous.is(current.getBlock())&&!net.minecraft.world.phys.shapes.Shapes.joinIsNotEmpty(oldShape.get(),shape,net.minecraft.world.phys.shapes.BooleanOp.NOT_SAME)
                 &&ru.bytewizard.industriallight.material.MaterialEncoding.encode(server,pos,previous)==ru.bytewizard.industriallight.material.MaterialEncoding.encode(server,pos,current))return;
+            // Fixture addition/removal is an incremental light edit, not a reason to
+            // turn off every overlapping source. Their own removal is handled separately.
+            boolean wasFixture=previous.is(ru.bytewizard.industriallight.IndustrialLight.PROBE.get());
+            boolean isFixture=current.is(ru.bytewizard.industriallight.IndustrialLight.PROBE.get());
+            if((isFixture&&oldShape.get().isEmpty())||(wasFixture&&shape.isEmpty())){
+                WorldLights.fixtureChanged(server,pos);return;
+            }
             // Removing a colliding obstacle cannot introduce a new blocker. Keep the last
             // committed light while rebuilding; old diffuse reflection may briefly persist.
             if(!oldShape.get().isEmpty()&&current.isAir()){

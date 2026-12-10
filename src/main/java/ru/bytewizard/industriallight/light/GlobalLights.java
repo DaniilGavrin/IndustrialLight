@@ -40,14 +40,24 @@ public final class GlobalLights extends SavedData {
     public int shadowSamples(){return shadowSamples;}
     public long revision(){return revision;}
     public void set(String key,int v){
+        int previous=switch(key){
+            case "power"->power;case "color"->color;case "range"->range;case "beam"->beam;
+            case "bounces"->bounces;case "shadows"->shadowSamples;
+            default->throw new IllegalArgumentException(key);
+        };
+        if(key.equals("shadows"))v=v==5?5:1;
+        if(previous==v)return;
         switch(key){
             case "power"->power=v;case "color"->color=v;case "range"->range=v;case "beam"->beam=v;
-            case "bounces"->bounces=v;case "shadows"->shadowSamples=v==5?5:1;
+            case "bounces"->bounces=v;case "shadows"->shadowSamples=v;
             default->throw new IllegalArgumentException(key);
         }
         revision++;setDirty();
     }
-    public void reset(){power=color=range=beam=-1;bounces=1;shadowSamples=1;revision++;setDirty();}
+    public void reset(){
+        if(power==-1&&color==-1&&range==-1&&beam==-1&&bounces==1&&shadowSamples==1)return;
+        power=color=range=beam=-1;bounces=1;shadowSamples=1;revision++;setDirty();
+    }
     public String status(){return "Global override: power="+value(power)+", color="+(color<0?"local":String.format("#%06X",color))+
         ", range="+value(range)+", beam="+value(beam)+", GI bounces="+bounces+", shadow samples="+shadowSamples;}
     private static String value(int v){return v<0?"local":Integer.toString(v);}
