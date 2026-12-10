@@ -21,7 +21,7 @@ public final class MaterialEncoding {
         return 0x03000000|(rgb==0?0xffffff:rgb);
     }
     public static int encode(BlockGetter level,BlockPos pos,BlockState state){
-        if(state.is(ru.bytewizard.industriallight.IndustrialLight.PROBE.get())&&state.getValue(ru.bytewizard.industriallight.ProbeLamp.POWER)>0)return 0x01ffffff;
+        if(state.is(ru.bytewizard.industriallight.IndustrialLight.PROBE.get()))return 0x01ffffff;
         if(state.is(TRANSMISSIVE))return transmission(level,pos,state);
         if(state.isAir()||state.getCollisionShape(level,pos).isEmpty())return 0;
         int rgb=state.getMapColor(level,pos).col&0xffffff;
