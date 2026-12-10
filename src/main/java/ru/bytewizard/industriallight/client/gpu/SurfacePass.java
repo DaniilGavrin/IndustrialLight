@@ -19,16 +19,21 @@ import static org.lwjgl.opengl.GL32C.*;
  */
 public final class SurfacePass {
     private static final Logger LOG=LogUtils.getLogger();
-    public enum Mode { OFF, LIGHT, DEBUG, TRACE, GEOMETRY, NORMALS }
+    public enum Mode { OFF, LIGHT, DEBUG, TRACE, GEOMETRY, NORMALS, PATH }
     public enum Quality {
-        LOW(0,6,0),MEDIUM(1,8,0),HIGH(2,12,6),ULTRA(4,16,12);
-        final int rays,fog;final float range;
-        Quality(int rays,float range,int fog){this.rays=rays;this.range=range;this.fog=fog;}
+        LOW(0,6,0,0),MEDIUM(1,8,0,2),HIGH(2,12,6,3),ULTRA(4,16,12,4);
+        final int rays,fog,bounces;final float range;
+        Quality(int rays,float range,int fog,int bounces){this.rays=rays;this.range=range;this.fog=fog;this.bounces=bounces;}
     }
     private static Quality quality=Quality.MEDIUM;
     private static final VoxelScene scene=new VoxelScene();
     private static final FieldVolume geometry=new FieldVolume(ru.bytewizard.industriallight.material.MaterialEncoding.UNKNOWN);
+    private static final FieldVolume materialIds=new FieldVolume();
+    private static boolean pbrEnabled=true;
     private static int idleTicks;
+    public static void pbr(boolean enabled){pbrEnabled=enabled;effects.invalidate();}
+    public static void reloadMaterials(){scene.atlas.reset();scene.reset();effects.invalidate();}
+    private static boolean tracingMode(){return effectiveMode()==Mode.TRACE||effectiveMode()==Mode.PATH;}
     private static final EffectTargets effects=new EffectTargets();
     private static boolean fogEnabled=true,bloomEnabled=true,temporalEnabled=true;
     private static float fogDensity=0.003f;
@@ -37,9 +42,9 @@ public final class SurfacePass {
     public static void bloom(boolean enabled){bloomEnabled=enabled;effects.invalidate();}
     public static void temporal(boolean enabled){temporalEnabled=enabled;effects.invalidate();}
     public static void density(float value){fogDensity=Math.max(0,Math.min(.02f,value));effects.invalidate();}
-    private static Mode effectiveMode(){return mode==Mode.TRACE&&(!GpuDiagnostics.traceReady()||traceFailed)?Mode.LIGHT:mode;}
-    private static boolean useTrace(){return effectiveMode()==Mode.TRACE&&(quality.rays>0||(fogEnabled&&quality.fog>0)||bloomEnabled);}
-    private static boolean needsGeometry(){return effectiveMode()==Mode.TRACE||effectiveMode()==Mode.LIGHT||mode==Mode.GEOMETRY;}
+    private static Mode effectiveMode(){return (mode==Mode.TRACE||mode==Mode.PATH)&&(!GpuDiagnostics.traceReady()||traceFailed)?Mode.LIGHT:mode;}
+    private static boolean useTrace(){return tracingMode()&&(quality.rays>0||(fogEnabled&&quality.fog>0)||bloomEnabled);}
+    private static boolean needsGeometry(){return tracingMode()||effectiveMode()==Mode.LIGHT||mode==Mode.GEOMETRY;}
     private static Mode mode=Boolean.getBoolean("industriallight.disableSurface")?Mode.OFF:Mode.LIGHT;
     private static final FieldVolume volume=new FieldVolume();
     private static final PassTimer timer=new PassTimer(),effectsTimer=new PassTimer(),compositeTimer=new PassTimer();
@@ -62,11 +67,11 @@ public final class SurfacePass {
     public static void mode(Mode next){mode=next;failed=false;traceFailed=false;effects.invalidate();detail="mode "+next;idleTicks=0;}
     public static String status(){
         return String.format(java.util.Locale.ROOT,"Surface=%s/%s (%s), GPU light=%d, voxel sections=%d/%d, scans=%d, uploads=%d/%d, allocated=%.2f MiB, effects=%dx%d, fog=%s, bloom=%s, temporal=%s, CPU submit=%.3f ms, GPU elapsed=%s (effects=%s, composite=%s)",
-            mode,quality,detail,volume.sections(),geometry.sections(),scene.size(),scene.scans(),volume.uploads,geometry.uploads,((volume.texture!=0?FieldVolume.BYTES:0)+(geometry.texture!=0?FieldVolume.BYTES:0)+(long)width*height*8+effects.bytes())/1048576.0,effects.width,effects.height,fogEnabled?fogDensity:0,bloomEnabled,temporalEnabled,cpuMs,timer.status(),effectsTimer.status(),compositeTimer.status());
+            mode,quality,detail,volume.sections(),geometry.sections(),scene.size(),scene.scans(),volume.uploads,geometry.uploads,((volume.texture!=0?FieldVolume.BYTES:0)+(geometry.texture!=0?FieldVolume.BYTES:0)+(materialIds.texture!=0?FieldVolume.BYTES:0)+(scene.atlas.texture!=0?PbrAtlas.BYTES:0)+(long)width*height*8+effects.bytes())/1048576.0,effects.width,effects.height,fogEnabled?fogDensity:0,bloomEnabled,temporalEnabled,cpuMs,timer.status(),effectsTimer.status(),compositeTimer.status())+"; PBR="+pbrEnabled+", "+scene.atlas.status()+", path bounces="+(mode==Mode.PATH?quality.bounces:0);
     }
     public static void tick(){
         var mc=Minecraft.getInstance();
-        if(world!=mc.level){release();scene.reset();world=mc.level;failed=false;traceFailed=false;idleTicks=0;}
+        if(world!=mc.level){release();scene.reset();scene.atlas.reset();world=mc.level;failed=false;traceFailed=false;idleTicks=0;}
         SceneChanges.apply(scene);
         if(mode==Mode.OFF||ClientField.size()==0){
             if(++idleTicks==100||mode==Mode.OFF){releaseBuffers();scene.reset();}
@@ -74,7 +79,7 @@ public final class SurfacePass {
         }
         idleTicks=0;
         if(needsGeometry()&&!failed&&mc.level!=null&&mc.player!=null&&GpuDiagnostics.fieldReady()){
-            try{scene.tick(mc.level,BlockPos.containing(mc.gameRenderer.getMainCamera().getPosition()));}
+            try{scene.tick(mc.level,BlockPos.containing(mc.gameRenderer.getMainCamera().getPosition()));if(tracingMode()&&pbrEnabled)scene.atlas.tick();}
             catch(RuntimeException failure){
                 scene.reset();traceFailed=true;failed=true;detail="geometry capture failed";
                 LOG.warn("IndustrialLight geometry capture failed; vanilla fallback",failure);release();
@@ -95,7 +100,7 @@ public final class SurfacePass {
         if(w<=0||h<=0||target.getDepthTextureId()<=0||target.getColorTextureId()<=0)return;
         if(glGetInteger(GL_DRAW_FRAMEBUFFER_BINDING)!=target.frameBufferId){detail="main target not bound";return;}
         if(glGetInteger(GL_DRAW_BUFFER0)!=GL_COLOR_ATTACHMENT0){detail="unexpected draw buffer";return;}
-        if(glGetInteger(GL_MAX_TEXTURE_IMAGE_UNITS)<6||glGetInteger(GL_MAX_DRAW_BUFFERS)<2||glGetInteger(GL_MAX_3D_TEXTURE_SIZE)<FieldVolume.SIZE||w>glGetInteger(GL_MAX_TEXTURE_SIZE)||h>glGetInteger(GL_MAX_TEXTURE_SIZE)){
+        if(glGetInteger(GL_MAX_TEXTURE_IMAGE_UNITS)<8||glGetInteger(GL_MAX_DRAW_BUFFERS)<2||glGetInteger(GL_MAX_3D_TEXTURE_SIZE)<FieldVolume.SIZE||w>glGetInteger(GL_MAX_TEXTURE_SIZE)||h>glGetInteger(GL_MAX_TEXTURE_SIZE)){
             detail="texture limit";return;
         }
         long started=System.nanoTime();
@@ -121,8 +126,8 @@ public final class SurfacePass {
             int oldProgram=glGetInteger(GL_CURRENT_PROGRAM),oldVao=glGetInteger(GL_VERTEX_ARRAY_BINDING);
             int active=glGetInteger(GL_ACTIVE_TEXTURE),unpack=glGetInteger(GL_PIXEL_UNPACK_BUFFER_BINDING);
             boolean samplerObjects=GL.getCapabilities().OpenGL33||GL.getCapabilities().GL_ARB_sampler_objects;
-            int[] tex2d=new int[6],tex3d=new int[6],samplers=new int[6];
-            for(int i=0;i<6;i++){glActiveTexture(GL_TEXTURE0+i);tex2d[i]=glGetInteger(GL_TEXTURE_BINDING_2D);tex3d[i]=glGetInteger(GL_TEXTURE_BINDING_3D);if(samplerObjects)samplers[i]=glGetInteger(org.lwjgl.opengl.GL33C.GL_SAMPLER_BINDING);}
+            int[] tex2d=new int[8],tex3d=new int[8],samplers=new int[8];
+            for(int i=0;i<8;i++){glActiveTexture(GL_TEXTURE0+i);tex2d[i]=glGetInteger(GL_TEXTURE_BINDING_2D);tex3d[i]=glGetInteger(GL_TEXTURE_BINDING_3D);if(samplerObjects)samplers[i]=glGetInteger(org.lwjgl.opengl.GL33C.GL_SAMPLER_BINDING);}
             var viewport=stack.mallocInt(4);var polygon=stack.mallocInt(2);var mask=stack.malloc(4);var mask1=stack.malloc(4);
             glGetIntegerv(GL_VIEWPORT,viewport);glGetIntegerv(GL_POLYGON_MODE,polygon);glGetBooleani_v(GL_COLOR_WRITEMASK,0,mask);glGetBooleani_v(GL_COLOR_WRITEMASK,1,mask1);
             boolean blend=glIsEnabledi(GL_BLEND,0),blend1=glIsEnabledi(GL_BLEND,1);boolean[] enabled=new boolean[CAPS.length];
@@ -135,12 +140,16 @@ public final class SurfacePass {
                     glActiveTexture(GL_TEXTURE3);
                     geometry.update(at.getX()>>4,at.getY()>>4,at.getZ()>>4,scene.snapshot(),scene.revision());
                 }
+                if(tracingMode()&&pbrEnabled){
+                    glActiveTexture(GL_TEXTURE6);materialIds.update(at.getX()>>4,at.getY()>>4,at.getZ()>>4,scene.materials(),scene.revision());
+                    glActiveTexture(GL_TEXTURE7);scene.atlas.upload();
+                }else{materialIds.close();scene.atlas.close();}
                 ensureProgram();
                 glActiveTexture(GL_TEXTURE0);glBindBuffer(GL_PIXEL_UNPACK_BUFFER,0);
                 ensureTarget(w,h);
                 for(int cap:CAPS)glDisable(cap);
                 glDisablei(GL_BLEND,0);glDisablei(GL_BLEND,1);glColorMaski(0,true,true,true,true);glColorMaski(1,true,true,true,true);glPolygonMode(GL_FRONT_AND_BACK,GL_FILL);
-                for(int i=0;i<6;i++)if(samplerObjects)org.lwjgl.opengl.GL33C.glBindSampler(i,0);
+                for(int i=0;i<8;i++)if(samplerObjects)org.lwjgl.opengl.GL33C.glBindSampler(i,0);
                 glBindVertexArray(vao);
                 glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,sceneColorTexture);
                 glActiveTexture(GL_TEXTURE1);glBindTexture(GL_TEXTURE_2D,depth);
@@ -156,7 +165,12 @@ public final class SurfacePass {
                     commonUniforms(stack,inv,cam,w,h);
                     glActiveTexture(GL_TEXTURE4);glBindTexture(GL_TEXTURE_2D,effects.previousTexture());
                     glUniform1i(loc("history"),4);
-                    boolean history=temporalEnabled&&effects.reusable(cam,volume.uploads,geometry.uploads);
+                    glActiveTexture(GL_TEXTURE6);glBindTexture(GL_TEXTURE_3D,materialIds.texture!=0?materialIds.texture:volume.texture);
+                    glActiveTexture(GL_TEXTURE7);glBindTexture(GL_TEXTURE_2D,scene.atlas.texture!=0?scene.atlas.texture:sceneColorTexture);
+                    glUniform1i(loc("materialIds"),6);glUniform1i(loc("pbrAtlas"),7);
+                    glUniform1i(loc("pbrEnabled"),pbrEnabled&&materialIds.texture!=0&&scene.atlas.texture!=0?1:0);
+                    glUniform1i(loc("pathMode"),effectiveMode()==Mode.PATH?1:0);glUniform1i(loc("pathBounces"),quality.bounces);
+                    boolean history=temporalEnabled&&effects.reusable(cam,volume.uploads,geometry.uploads+materialIds.uploads+scene.atlas.revision());
                     glUniform1i(loc("historyValid"),history?1:0);
                     glUniform1i(loc("bloomEnabled"),bloomEnabled?1:0);
                     glUniformMatrix4fv(loc("previousViewProjection"),false,effects.previous.get(stack.mallocFloat(16)));
@@ -167,7 +181,7 @@ public final class SurfacePass {
                     glUniform1i(loc("rayCount"),quality.rays);glUniform1f(loc("rayRange"),quality.range);
                     glUniform1i(loc("fogSteps"),fogEnabled?quality.fog:0);glUniform1f(loc("fogDensity"),fogDensity);
                     glDrawArrays(GL_TRIANGLES,0,3);
-                    effects.finish(vp,cam,volume.uploads,geometry.uploads);
+                    effects.finish(vp,cam,volume.uploads,geometry.uploads+materialIds.uploads+scene.atlas.revision());
                     }catch(RuntimeException|LinkageError failure){
                         traced=false;traceFailed=true;effects.close();
                         LOG.warn("IndustrialLight half-resolution effects failed; keeping surface composite",failure);
@@ -197,7 +211,7 @@ public final class SurfacePass {
                 glUseProgram(oldProgram);glBindVertexArray(oldVao);
                 glBindFramebuffer(GL_DRAW_FRAMEBUFFER,draw);glBindFramebuffer(GL_READ_FRAMEBUFFER,read);
                 glBindBuffer(GL_PIXEL_UNPACK_BUFFER,unpack);
-                for(int i=0;i<6;i++){glActiveTexture(GL_TEXTURE0+i);glBindTexture(GL_TEXTURE_2D,tex2d[i]);glBindTexture(GL_TEXTURE_3D,tex3d[i]);if(samplerObjects)org.lwjgl.opengl.GL33C.glBindSampler(i,samplers[i]);}
+                for(int i=0;i<8;i++){glActiveTexture(GL_TEXTURE0+i);glBindTexture(GL_TEXTURE_2D,tex2d[i]);glBindTexture(GL_TEXTURE_3D,tex3d[i]);if(samplerObjects)org.lwjgl.opengl.GL33C.glBindSampler(i,samplers[i]);}
                 glActiveTexture(active);glViewport(viewport.get(0),viewport.get(1),viewport.get(2),viewport.get(3));
                 glPolygonMode(GL_FRONT_AND_BACK,polygon.get(0));glColorMaski(0,mask.get(0)!=0,mask.get(1)!=0,mask.get(2)!=0,mask.get(3)!=0);
                 if(blend)glEnablei(GL_BLEND,0);else glDisablei(GL_BLEND,0);
@@ -267,7 +281,7 @@ public final class SurfacePass {
     }
     private static void deleteTarget(){if(fbo!=0)glDeleteFramebuffers(fbo);if(color!=0)glDeleteTextures(color);fbo=color=width=height=0;}
     private static void releaseBuffers(){
-        deleteTarget();effects.close();volume.close();geometry.close();timer.close();effectsTimer.close();compositeTimer.close();cpuMs=0;
+        deleteTarget();effects.close();volume.close();geometry.close();materialIds.close();scene.atlas.close();timer.close();effectsTimer.close();compositeTimer.close();cpuMs=0;
     }
     private static void release(){
         releaseBuffers();

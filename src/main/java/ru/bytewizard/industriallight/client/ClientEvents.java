@@ -40,6 +40,7 @@ public final class ClientEvents {
                 .then(Commands.literal("light").executes(c->{SurfacePass.mode(SurfacePass.Mode.LIGHT);return 1;}))
                 .then(Commands.literal("debug").executes(c->{SurfacePass.mode(SurfacePass.Mode.DEBUG);return 1;}))
                 .then(Commands.literal("trace").executes(c->{SurfacePass.mode(SurfacePass.Mode.TRACE);return 1;}))
+                .then(Commands.literal("path").executes(c->{SurfacePass.mode(SurfacePass.Mode.PATH);return 1;}))
                 .then(Commands.literal("geometry").executes(c->{SurfacePass.mode(SurfacePass.Mode.GEOMETRY);return 1;}))
                 .then(Commands.literal("normals").executes(c->{SurfacePass.mode(SurfacePass.Mode.NORMALS);return 1;})))
             .then(Commands.literal("quality")
@@ -57,6 +58,10 @@ public final class ClientEvents {
             .then(Commands.literal("temporal")
                 .then(Commands.literal("on").executes(c->{SurfacePass.temporal(true);return 1;}))
                 .then(Commands.literal("off").executes(c->{SurfacePass.temporal(false);return 1;})))
+            .then(Commands.literal("pbr")
+                .then(Commands.literal("on").executes(c->{SurfacePass.pbr(true);return 1;}))
+                .then(Commands.literal("off").executes(c->{SurfacePass.pbr(false);return 1;}))
+                .then(Commands.literal("reload").executes(c->{SurfacePass.reloadMaterials();return 1;})))
             .then(Commands.literal("gpu").executes(c->{
                 GpuDiagnostics.request();
                 c.getSource().sendSuccess(()->Component.literal("GPU self-test requested; see latest.log or /industriallightclient status"),false);return 1;

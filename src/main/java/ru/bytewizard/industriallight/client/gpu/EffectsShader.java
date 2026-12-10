@@ -22,11 +22,11 @@ final class EffectsShader {
         uniform vec3 cameraDelta;
         out vec4 result;
         out vec4 emission;
-        """+VoxelTraceGlsl.FUNCTIONS+SurfaceGeometryGlsl.FUNCTIONS+"""
+        """+VoxelTraceGlsl.FUNCTIONS+SurfaceGeometryGlsl.FUNCTIONS+PbrGlsl.FUNCTIONS+PathTraceGlsl.FUNCTIONS+"""
         float hash(vec2 p){return fract(sin(dot(p,vec2(12.9898,78.233)))*43758.5453);}
-        vec3 reflected(vec3 origin,vec3 n,vec3 view,uint material,vec4 light,float seed){
-            float rough=roughness(material);
-            if(!metallic(material)&&rough>0.72)return vec3(0);
+        vec3 reflected(vec3 origin,vec3 n,vec3 view,Pbr material,vec4 light,float seed){
+            float rough=material.rough;
+            if(material.metal<.5&&rough>0.72)return vec3(0);
             vec3 ideal=reflect(-view,n);
             vec3 tangent=normalize(cross(abs(n.y)<.95?vec3(0,1,0):vec3(1,0,0),n));
             vec3 bitangent=cross(n,tangent);
@@ -39,7 +39,7 @@ final class EffectsShader {
                 if(dot(dir,n)>0.0)sum+=traceRay(origin,dir);
             }
             sum/=max(float(rayCount),1.0);
-            vec3 f0=metallic(material)?max(linearAlbedo(material),vec3(.04)):vec3(.04);
+            vec3 f0=mix(vec3(material.f0),material.albedo,material.metal);
             vec3 f=f0+(vec3(1)-f0)*pow(1.0-clamp(dot(n,view),0.0,1.0),5.0);
             return min(sum,vec3(light.a))*f*(1.0-rough*.6)*.45;
         }
@@ -86,12 +86,16 @@ final class EffectsShader {
             vec3 n=normalAt(pixel,d,p);
             if(dot(n,n)<.5)return;
             vec3 surface=p+cameraLocal;
-            uint material=materialAt(ivec3(floor(surface-n*.12)));
+            ivec3 materialCell=ivec3(floor(surface-n*.12));
+            uint material=materialAt(materialCell);
             vec4 lighting=faceLight(surface,n,true);
             vec3 current=vec3(0);
             float seed=fract(hash(gl_FragCoord.xy)+float(frameIndex)*.61803399);
-            if(lighting.a>0.02&&rayCount>0&&kind(material)==1u&&!fixture(material))
-                current+=reflected(surface+n*.12,n,normalize(-p),material,lighting,seed);
+            if(lighting.a>0.02&&rayCount>0&&kind(material)==1u&&!fixture(material)){
+                Pbr mapped=materialSample(material,materialCell,surface,n);
+                if(pathMode!=0)current+=pathEstimate(surface+n*.12,n,normalize(-p),mapped,lighting,pixel,frameIndex);
+                else current+=reflected(surface+n*.12,mapped.normal,normalize(-p),mapped,lighting,seed);
+            }
             if(fogSteps>0)current+=scattering(p,.2+.6*seed);
             result=vec4(temporal(current,p,distance),distance);
             if(bloomEnabled!=0)emission=vec4(fixtureLight(surface,n),1);
