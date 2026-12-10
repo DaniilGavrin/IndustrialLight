@@ -13,6 +13,8 @@ public final class LightField {
         int[] values=sections.get(section(p));return values==null?0:values[index(p)];
     }
     public int level(BlockPos p){return LightMath.level(sample(p));}
+    /** Immutable map; arrays remain read-only by ownership contract. */
+    public Map<Long,int[]> snapshot(){return sections;}
     public int sections(){return sections.size();}
     /** Ownership of arrays transfers here. Callers must never modify published arrays. */
     public void publish(Map<Long,int[]> next){sections=Map.copyOf(next);}

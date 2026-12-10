@@ -35,7 +35,7 @@ public final class ClientField {
         field.publish(sections);
     }
     /** Render-thread snapshot; section arrays are immutable by contract. */
-    public static Map<Long,int[]> snapshot(){return Map.copyOf(sections);}
+    public static Map<Long,int[]> snapshot(){return field==null?Map.of():field.snapshot();}
     public static int size(){return sections.size();}
     public static List<Long> takeDirty(int max){
         List<Long> out=new ArrayList<>();
