@@ -46,7 +46,8 @@ final class SurfaceGeometryGlsl {
         vec3 normalAt(ivec2 pixel,float d,vec3 p){
             return normalFromDeltas(p,axisDelta(pixel,ivec2(1,0),d,p),axisDelta(pixel,ivec2(0,1),d,p));
         }
-        vec3 fastNormal(ivec2 pixel,float d,vec3 p,vec3 dx,vec3 dy){
+        vec3 verifiedNormal(vec3 p,vec3 n,bool geometryReady);
+        vec3 fastNormal(ivec2 pixel,float d,vec3 p,vec3 dx,vec3 dy,bool geometryReady){
             // Flat, continuous quads use the cheap derivative path. Silhouettes and image edges use one-sided depth.
             float limit=max(.025,length(p)*.009);
             bool edge=any(equal(pixel,ivec2(0)))||any(equal(pixel,extent-1));
@@ -54,7 +55,7 @@ final class SurfaceGeometryGlsl {
                 vec3 n=normalFromDeltas(p,dx,dy);
                 if(max(abs(n.x),max(abs(n.y),abs(n.z)))>.985)return n;
             }
-            return normalAt(pixel,d,p);
+            return verifiedNormal(p,normalAt(pixel,d,p),geometryReady);
         }
         // Use the known voxel face only when its occupied/air neighbours and plane agree.
         // On thin, partial, dynamic or ambiguous geometry retain the depth-derived normal.

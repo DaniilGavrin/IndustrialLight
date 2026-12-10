@@ -29,10 +29,13 @@ final class SurfaceShader {
             for(int y=0;y<2;y++)for(int x=0;x<2;x++){
                 ivec2 coord=clamp(base+ivec2(x,y),ivec2(0),size-1);
                 vec4 tap=texelFetch(effects,coord,0);
-                vec4 normal=texelFetch(effectNormals,coord,0);
+                if(tap.a<=0.0)continue;
                 float spatial=(x==0?1.0-t.x:t.x)*(y==0?1.0-t.y:t.y);
                 float tolerance=max(0.10,distance*0.018);
-                float w=tap.a>0.0&&normal.a==sig&&dot(normal.xyz,n)>.90?spatial*max(0.0,1.0-abs(tap.a-distance)/tolerance):0.0;
+                float w=spatial*max(0.0,1.0-abs(tap.a-distance)/tolerance);
+                if(w<=0.0)continue;
+                vec4 normal=texelFetch(effectNormals,coord,0);
+                if(normal.a!=sig||dot(normal.xyz,n)<=.90)continue;
                 sum+=tap.rgb*w;weight+=w;
             }
             // Avoid amplifying a single very weak tap at a silhouette.
@@ -53,7 +56,7 @@ final class SurfaceShader {
                 return;
             }
             if(!validPosition(p))return;
-            vec3 n=verifiedNormal(p,fastNormal(pixel,d,p,dx,dy),hasGeometry!=0);
+            vec3 n=fastNormal(pixel,d,p,dx,dy,hasGeometry!=0);
             if(dot(n,n)<0.5){
                 if(hasBloom!=0)result=vec4(toSrgb(toLinear(base.rgb)+bloomAt(pixel)),base.a);
                 return;
@@ -72,9 +75,14 @@ final class SurfaceShader {
             }
             vec4 lighting=faceLight(surface,n,hasGeometry!=0);
             float peak=max(lighting.r,max(lighting.g,lighting.b));
-            vec3 emitter=hasGeometry!=0?fixtureLight(surface,n):vec3(0);
+            ivec3 block=ivec3(floor(surface-n*.12));
+            uint material=hasGeometry!=0?materialAt(block):0u;
+            vec3 emitter=fixture(material)?cellLight(block+ivec3(0,-1,0)).rgb:vec3(0);
             float e=max(emitter.r,max(emitter.g,emitter.b));
-            if(peak<=0.0&&e<=0.0&&hasEffects==0&&hasBloom==0)return;
+            vec3 extra=vec3(0);
+            if(hasEffects!=0)extra+=upsample(pixel,length(p),n,signature(material));
+            if(hasBloom!=0)extra+=bloomAt(pixel);
+            if(peak<=0.0&&e<=0.0&&max(extra.r,max(extra.g,extra.b))<=0.0)return;
             vec3 linear=toLinear(base.rgb);
             // At zero energy the transform continuously becomes identity; no sudden hue switch.
             if(peak>0.0){
@@ -83,8 +91,7 @@ final class SurfaceShader {
                 linear*=mix(vec3(1),chroma,tint)*(vec3(1)+lighting.rgb*0.35);
             }
             if(e>0.0)linear=mix(linear,max(linear*0.15,emitter),smoothstep(0.0,0.3,e)*0.85);
-            if(hasEffects!=0)linear+=upsample(pixel,length(p),n,signature(materialAt(ivec3(floor(surface-n*.12)))));
-            if(hasBloom!=0)linear+=bloomAt(pixel);
+            linear+=extra;
             result=vec4(toSrgb(linear),base.a);
         }
         """;
