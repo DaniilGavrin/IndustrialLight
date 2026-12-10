@@ -29,6 +29,7 @@ final class VoxelTraceGlsl {
             return vec3(c.r<=0.04045?c.r/12.92:pow((c.r+0.055)/1.055,2.4),c.g<=0.04045?c.g/12.92:pow((c.g+0.055)/1.055,2.4),c.b<=0.04045?c.b/12.92:pow((c.b+0.055)/1.055,2.4));
         }
         vec3 glassFilter(uint v){return vec3(0.08)+0.85*linearAlbedo(v);}
+        #if IL_TRACE
         vec3 traceRay(vec3 origin,vec3 direction) {
             ivec3 cell=ivec3(floor(origin));
             if(kind(materialAt(cell))!=0u)return vec3(0.0);
@@ -58,5 +59,6 @@ final class VoxelTraceGlsl {
             }
             return vec3(0.0);
         }
+        #endif
         """;
 }

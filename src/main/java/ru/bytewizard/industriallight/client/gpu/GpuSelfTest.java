@@ -29,6 +29,7 @@ final class GpuSelfTest {
         """;
     private static final String TRACE_FRAGMENT="""
         #version 150
+        #define IL_TRACE 1
         uniform usampler3D field;
         uniform usampler3D geometry;
         uniform ivec3 volumeOffset;

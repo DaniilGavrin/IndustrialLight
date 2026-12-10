@@ -58,3 +58,5 @@ Voxel DDA now has an actual GLSL readback smoke test shared with the runtime sha
 
 ## Network and diagnostics
 Protocol 2 selects bounded RLE or dense section encoding; both sides must use the same build. A malformed RLE count, length or packed level is rejected. Player dimension changes, logout and respawn reset the server-side per-player sync cache. Status includes cumulative section/removal counts and approximate encoded/raw cell bytes before Minecraft compression (not total network traffic). /industriallight sample includes direct level/RGB and final combined level/RGB; bounce delta is the scalar increase, not an independent indirect irradiance measurement. Direct diagnostics retain a separate bounded section map. Tests cover sparse round trip, dense fallback and malformed run rejection.
+
+The GLSL surface program has separate preprocessed COMPAT and TRACE variants. COMPAT excludes the DDA and volumetric loops at compile time. Trace is compiled lazily, cached independently, and a trace compile/link failure falls back to COMPAT rather than disabling all industrial color rendering. Runtime GL/native failures still cannot be guaranteed recoverable.

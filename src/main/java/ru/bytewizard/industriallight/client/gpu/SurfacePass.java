@@ -29,14 +29,15 @@ public final class SurfacePass {
     private static final FieldVolume geometry=new FieldVolume(ru.bytewizard.industriallight.material.MaterialEncoding.UNKNOWN);
     private static int idleTicks;
     public static void quality(Quality next){quality=next;}
-    private static Mode effectiveMode(){return mode==Mode.TRACE&&!GpuDiagnostics.traceReady()?Mode.LIGHT:mode;}
+    private static Mode effectiveMode(){return mode==Mode.TRACE&&(!GpuDiagnostics.traceReady()||traceFailed)?Mode.LIGHT:mode;}
+    private static boolean useTrace(){return effectiveMode()==Mode.TRACE&&(quality.rays>0||quality.fog>0);}
     private static boolean needsGeometry(){return effectiveMode()==Mode.TRACE||mode==Mode.GEOMETRY;}
     private static Mode mode=Boolean.getBoolean("industriallight.disableSurface")?Mode.OFF:Mode.LIGHT;
     private static final FieldVolume volume=new FieldVolume();
     private static final PassTimer timer=new PassTimer();
-    private static int program,vao,fbo,color,width,height;
+    private static int program,compatProgram,traceProgram,vao,fbo,color,width,height;
     private static Object world;
-    private static boolean failed;
+    private static boolean failed,traceFailed;
     private static double cpuMs;
     private static String detail="pending";
     private static final int[] CAPS={GL_DEPTH_TEST,GL_STENCIL_TEST,GL_SCISSOR_TEST,GL_CULL_FACE,GL_DITHER,
@@ -49,14 +50,14 @@ public final class SurfacePass {
         }
         """;
     private SurfacePass(){}
-    public static void mode(Mode next){mode=next;failed=false;detail="mode "+next;idleTicks=0;}
+    public static void mode(Mode next){mode=next;failed=false;traceFailed=false;detail="mode "+next;idleTicks=0;}
     public static String status(){
         return String.format(java.util.Locale.ROOT,"Surface=%s/%s (%s), GPU light=%d, voxel sections=%d/%d, scans=%d, uploads=%d/%d, allocated=%.2f MiB, CPU submit=%.3f ms, GPU elapsed=%s",
             mode,quality,detail,volume.sections(),geometry.sections(),scene.size(),scene.scans(),volume.uploads,geometry.uploads,((volume.texture!=0?FieldVolume.BYTES:0)+(geometry.texture!=0?FieldVolume.BYTES:0)+(long)width*height*8)/1048576.0,cpuMs,timer.status());
     }
     public static void tick(){
         var mc=Minecraft.getInstance();
-        if(world!=mc.level){release();scene.reset();world=mc.level;failed=false;idleTicks=0;}
+        if(world!=mc.level){release();scene.reset();world=mc.level;failed=false;traceFailed=false;idleTicks=0;}
         SceneChanges.apply(scene);
         if(mode==Mode.OFF||ClientField.size()==0){
             if(++idleTicks==100||mode==Mode.OFF){releaseBuffers();scene.reset();}
@@ -87,7 +88,7 @@ public final class SurfacePass {
         long started=System.nanoTime();
         try{
             timer.begin();
-            try{detail=draw(event,w,h,target.frameBufferId,target.getColorTextureId(),target.getDepthTextureId())?(effectiveMode()!=mode?"active (trace probe failed; LIGHT fallback)":"active"):"no nearby light";}finally{timer.end();}
+            try{detail=draw(event,w,h,target.frameBufferId,target.getColorTextureId(),target.getDepthTextureId())?(effectiveMode()!=mode?"active (trace unavailable; LIGHT fallback)":"active"):"no nearby light";}finally{timer.end();}
             cpuMs=cpuMs==0?(System.nanoTime()-started)/1e6:cpuMs*0.95+(System.nanoTime()-started)/1e6*0.05;
         }catch(RuntimeException|LinkageError e){
             failed=true;detail="failed: "+e.getClass().getSimpleName();
@@ -164,16 +165,26 @@ public final class SurfacePass {
         }catch(RuntimeException|Error x){glDeleteShader(shader);throw x;}
     }
     private static void ensureProgram(){
-        if(program!=0)return;
-        int v=0,f=0;
+        boolean tracing=useTrace();
+        int cached=tracing?traceProgram:compatProgram;
+        if(cached!=0){program=cached;return;}
+        int v=0,f=0,p=0;
         try{
-            v=compile(GL_VERTEX_SHADER,VERTEX);f=compile(GL_FRAGMENT_SHADER,SurfaceShader.FRAGMENT);
-            program=glCreateProgram();glAttachShader(program,v);glAttachShader(program,f);
-            glBindFragDataLocation(program,0,"result");glLinkProgram(program);
-            if(glGetProgrami(program,GL_LINK_STATUS)==GL_FALSE)throw new IllegalStateException(glGetProgramInfoLog(program));
-            vao=glGenVertexArrays();
-            LOG.info("IndustrialLight GLSL 150 surface pass linked");
-        }finally{if(v!=0)glDeleteShader(v);if(f!=0)glDeleteShader(f);}
+            v=compile(GL_VERTEX_SHADER,VERTEX);f=compile(GL_FRAGMENT_SHADER,tracing?SurfaceShader.FRAGMENT:SurfaceShader.COMPAT);
+            p=glCreateProgram();glAttachShader(p,v);glAttachShader(p,f);
+            glBindFragDataLocation(p,0,"result");glLinkProgram(p);
+            if(glGetProgrami(p,GL_LINK_STATUS)==GL_FALSE)throw new IllegalStateException(glGetProgramInfoLog(p));
+            if(vao==0)vao=glGenVertexArrays();
+            program=p;
+            if(tracing)traceProgram=p;else compatProgram=p;
+            p=0;
+            LOG.info("IndustrialLight GLSL 150 {} surface pass linked",tracing?"TRACE":"COMPAT");
+        }catch(RuntimeException|LinkageError failure){
+            if(!tracing)throw failure;
+            traceFailed=true;
+            LOG.warn("IndustrialLight trace shader failed; using compatible light shader",failure);
+        }finally{if(v!=0)glDeleteShader(v);if(f!=0)glDeleteShader(f);if(p!=0)glDeleteProgram(p);}
+        if(tracing&&traceFailed)ensureProgram();
     }
     private static void ensureTarget(int w,int h){
         if(fbo!=0&&w==width&&h==height)return;
@@ -196,7 +207,7 @@ public final class SurfacePass {
     }
     private static void release(){
         releaseBuffers();
-        if(vao!=0)glDeleteVertexArrays(vao);if(program!=0)glDeleteProgram(program);
-        vao=program=0;cpuMs=0;
+        if(vao!=0)glDeleteVertexArrays(vao);if(compatProgram!=0)glDeleteProgram(compatProgram);if(traceProgram!=0)glDeleteProgram(traceProgram);
+        vao=program=compatProgram=traceProgram=0;cpuMs=0;
     }
 }

@@ -5,6 +5,7 @@ final class SurfaceShader {
     private SurfaceShader(){}
     static final String FRAGMENT="""
         #version 150
+        #define IL_TRACE 1
         uniform sampler2D sceneColor;
         uniform sampler2D sceneDepth;
         uniform usampler3D field;
@@ -25,6 +26,7 @@ final class SurfaceShader {
             return p.xyz/p.w;
         }
         """+VoxelTraceGlsl.FUNCTIONS+"""
+        #if IL_TRACE
         vec3 reflected(vec3 origin,vec3 normal,vec3 view,uint material,vec4 light) {
             float rough=roughness(material);
             vec3 ideal=reflect(-view,normal);
@@ -61,6 +63,7 @@ final class SurfaceShader {
             }
             return min(accumulated,vec3(0.12));
         }
+        #endif
         void main() {
             ivec2 pixel=ivec2(gl_FragCoord.xy);
             vec4 base=texelFetch(sceneColor,pixel,0);
@@ -95,12 +98,17 @@ final class SurfaceShader {
                 float peak=max(lighting.r,max(lighting.g,lighting.b));
                 vec3 chroma=lighting.rgb/max(peak,0.0001);
                 linear*=mix(vec3(1.0),chroma,0.68)*(vec3(1.0)+lighting.rgb*0.35);
+                #if IL_TRACE
                 if(surfaceMode==3&&rayCount>0&&kind(material)==1u&&length(p)>0.001)
                     linear+=reflected(surface+normal*0.09,normal,normalize(-p),material,lighting);
+                #endif
             }
+            #if IL_TRACE
             if(surfaceMode==3&&fogSteps>0)linear+=fog(p);
+            #endif
             if(lighting.a<=0.0&&(surfaceMode!=3||fogSteps<=0))return;
             result=vec4(pow(clamp(linear,0.0,1.0),vec3(1.0/2.2)),base.a);
         }
         """;
+    static final String COMPAT=FRAGMENT.replace("#define IL_TRACE 1","#define IL_TRACE 0");
 }
