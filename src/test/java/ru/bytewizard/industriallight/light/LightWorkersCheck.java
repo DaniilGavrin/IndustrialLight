@@ -17,6 +17,7 @@ public final class LightWorkersCheck {
             grid.material[i]=random.nextInt(7)==0?0x01ffffff:0;
             grid.direct[i]=random.nextInt(4)==0?LightMath.pack(random.nextDouble(),0xaa55ff):0;
         }
+        var transport=grid.new Transport(6);
         int[] incoming=grid.direct;
         long serialNs=0,workerNs=0;
         for(int b=0;b<4;b++){
@@ -24,10 +25,28 @@ public final class LightWorkersCheck {
             int[] expected=new int[input.length];long t=System.nanoTime();
             for(int i=0;i<expected.length;i++)expected[i]=grid.gather(i,input,6);
             serialNs+=System.nanoTime()-t;
-            var job=LightWorkers.submit(input.length,i->grid.gather(i,input,6));
+            var job=LightWorkers.submit(input.length,i->transport.gather(i,input));
             check(job!=null,"submission");await(job);
             check(Arrays.equals(expected,job.result()),"parallel bounce differs");
             workerNs+=(long)(job.millis()*1e6);incoming=job.result();
+        }
+        // Additional scenes include colored glass, metal and unknown geometry.
+        for(int scene=0;scene<6;scene++){
+            BounceGrid g=new BounceGrid(17,11,17);
+            for(int i=0;i<g.material.length;i++){
+                int m=random.nextInt(16);
+                g.material[i]=m<2?0x03aaff33:m<4?0x058090a0:m==4?0x02000000:m<7?0x01ff6655:0;
+                g.direct[i]=random.nextInt(4)==0?LightMath.pack(random.nextDouble(),0xff55aa):0;
+            }
+            var cache=g.new Transport(6);int[] in=g.direct;
+            for(int b=0;b<4;b++){
+                int[] next=new int[in.length];
+                for(int i=0;i<next.length;i++){
+                    next[i]=cache.gather(i,in);
+                    check(next[i]==g.gather(i,in,6),"cached transport differs");
+                }
+                in=next;
+            }
         }
         // Verify that later slices cannot publish a noncontiguous prefix, and
         // all ready values have the expected visibility after release.

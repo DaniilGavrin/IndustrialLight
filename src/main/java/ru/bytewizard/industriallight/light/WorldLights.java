@@ -72,6 +72,7 @@ public final class WorldLights {
         Direction facing=Direction.EAST;
         boolean extended;
         BounceGrid grid;
+        BounceGrid.Transport transport;
         LightWorkers.Job giWork,directWork;
         DirectSnapshot snapshot;
         boolean directSerial;
@@ -270,7 +271,7 @@ public final class WorldLights {
     private void releaseGrid(Source s){
         clearDirect(s);s.directSerial=false;
         if(s.giWork!=null)s.giWork.cancel();
-        s.giWork=null;s.giIndices=null;s.workerFallback=false;
+        s.giWork=null;s.giIndices=null;s.workerFallback=false;s.transport=null;
         if(s.grid!=null){activeGrids--;s.grid=null;s.incoming=null;s.next=null;}
     }
     private void update(ServerLevel level){
@@ -475,6 +476,8 @@ public final class WorldLights {
     private boolean parallelBounce(Source s){
         if(s.giWork==null){
             final BounceGrid grid=s.grid;
+            if(!s.localPatch&&giBounces>1&&s.transport==null)s.transport=grid.new Transport(GI_RANGE);
+            final BounceGrid.Transport transport=s.transport;
             final int[] incoming=s.incoming;
             final int[] indices=s.localPatch?s.patchAffected.stream().toArray():null;
             final int range=s.spec.range(),fx=s.facing.getStepX(),fz=s.facing.getStepZ();
@@ -485,7 +488,7 @@ public final class WorldLights {
                 int dx=n%SIZE-GRID_RADIUS,dz=n/SIZE%SIZE-GRID_RADIUS,dy=n/(SIZE*SIZE)-GI_ABOVE;
                 int dist=dx*dx+dz*dz+dy*dy;
                 if(extended){int x=dx-fx,z=dz-fz;dist=Math.min(dist,x*x+z*z+dy*dy);}
-                return dist<=range*range?grid.gather(n,incoming,GI_RANGE):0;
+                return dist<=range*range?(transport==null?grid.gather(n,incoming,GI_RANGE):transport.gather(n,incoming)):0;
             });
             if(s.giWork!=null){s.giIndices=indices;workerJobs++;}
             return true;

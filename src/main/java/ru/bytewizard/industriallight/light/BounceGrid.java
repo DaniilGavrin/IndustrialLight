@@ -58,6 +58,73 @@ public final class BounceGrid {
         }
         return LightMath.packRadiance(Math.min(.65,r),Math.min(.65,g),Math.min(.65,b));
     }
+    /** Geometry-only transport cache for one complete rebuild. The grid's
+     * material array must stay immutable while this exists. Each receiver is
+     * prepared by its own worker, then reused across subsequent bounces.
+     * Glass receivers use the exact original gather (including attenuation).
+     * Storage: 18 packed 32-bit links per cell, discarded on commit. */
+    public final class Transport {
+        private final int range;
+        private final int[] links;
+        private final byte[] state; // 0 unprepared, 1 cached, 2 original path
+        private final double[][] weights;
+        public Transport(int range){
+            if(material.length>=65535||range<1||range>65535)throw new IllegalArgumentException("transport dimensions");
+            this.range=range;links=new int[material.length*AXES.length];state=new byte[material.length];
+            weights=new double[2][range+1];
+            for(int d=1;d<=range;d++){
+                double diagonalDistance=d*1.4142135623730951;
+                weights[0][d]=.32/(1+.35*(d-1)*(d-1));
+                weights[1][d]=.14/(1+.35*(diagonalDistance-1)*(diagonalDistance-1));
+            }
+        }
+        private void prepare(int index){
+            if(material[index]!=0){state[index]=1;return;}
+            int x=index%sx,z=index/sx%sz,y=index/(sx*sz);
+            int base=index*AXES.length;
+            for(int a=0;a<AXES.length;a++){
+                int[] axis=AXES[a];int previous=index;
+                boolean diagonal=Math.abs(axis[0])+Math.abs(axis[1])+Math.abs(axis[2])==2;
+                for(int d=1;d<=range;d++){
+                    int px=x+axis[0]*d,py=y+axis[1]*d,pz=z+axis[2]*d;
+                    if(!inside(px,py,pz))break;
+                    if(diagonal){
+                        int qx=px-axis[0],qy=py-axis[1],qz=pz-axis[2];
+                        if(axis[0]!=0&&material[index(qx+axis[0],qy,qz)]!=0)break;
+                        if(axis[1]!=0&&material[index(qx,qy+axis[1],qz)]!=0)break;
+                        if(axis[2]!=0&&material[index(qx,qy,qz+axis[2])]!=0)break;
+                    }
+                    int at=index(px,py,pz),kind=(material[at]>>>24)&3;
+                    if(kind==0){previous=at;continue;}
+                    // Don't approximate transparent paths or change their rounding.
+                    if(kind==3){state[index]=2;return;}
+                    if(kind==1&&(!diagonal||d*1.4142135623730951<=range))
+                        links[base+a]=(d<<16)|(previous+1);
+                    break;
+                }
+            }
+            state[index]=1;
+        }
+        public int gather(int index,int[] incoming){
+            if(material[index]!=0)return 0;
+            if(state[index]==0)prepare(index);
+            if(state[index]==2)return BounceGrid.this.gather(index,incoming,range);
+            int base=index*AXES.length;double r=0,g=0,b=0;
+            for(int a=0;a<AXES.length;a++){
+                int link=links[base+a];if(link==0)continue;
+                int previous=(link&65535)-1,v=incoming[previous];if(v==0)continue;
+                int[] axis=AXES[a];
+                int m=material[previous+axis[0]+axis[1]*sx*sz+axis[2]*sx];
+                boolean diagonal=Math.abs(axis[0])+Math.abs(axis[1])+Math.abs(axis[2])==2;
+                double weight=weights[diagonal?1:0][link>>>16];
+                if((m&0x04000000)!=0)weight*=.15;
+                r+=channel(v,16)*albedo(m,16)*weight;
+                g+=channel(v,8)*albedo(m,8)*weight;
+                b+=channel(v,0)*albedo(m,0)*weight;
+            }
+            return LightMath.packRadiance(Math.min(.65,r),Math.min(.65,g),Math.min(.65,b));
+        }
+    }
     private static double channel(int v,int shift){return ((v>>>shift)&255)/255.0;}
     private static double albedo(int v,int shift){
         // sRGB map colors -> linear reflectance, bounded to 80 percent.
