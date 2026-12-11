@@ -5,14 +5,15 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.Tag;
-import net.minecraft.server.Bootstrap;
 import net.minecraft.SharedConstants;
 
-/** Runs with NeoForge/Minecraft on the test classpath, no server or world needed. */
+/** Native NBT and coordinate checks only. This JavaExec does not launch FML,
+ * so registry/bootstrap initialization must remain outside this test. */
 public final class PersistentLightCacheCheck {
     private static void check(boolean ok,String message){if(!ok)throw new AssertionError(message);}
     public static void main(String[] args){
-        SharedConstants.tryDetectVersion();Bootstrap.bootStrap();
+        SharedConstants.tryDetectVersion();
+        // No blocks, registries, world or data storage are needed for this codec.
         var pos=new BlockPos(-17,-31,47);
         int coverage=PersistentLightCache.bit(pos,pos.getX()>>4,pos.getZ()>>4);
         check(coverage!=0,"negative chunk coordinate mask");

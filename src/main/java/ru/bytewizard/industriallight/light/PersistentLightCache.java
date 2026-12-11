@@ -20,7 +20,11 @@ final class PersistentLightCache extends SavedData {
     static final int VERSION=1;
     private static final long LIMIT=Math.max(0,Math.min(512,Integer.getInteger("industriallight.diskCacheMiB",64)))*1048576L;
     private static final int MAX_ENTRIES=8192,MAX_SECTIONS=64,R=WorldLights.RADIUS+1;
-    private static final Factory<PersistentLightCache> FACTORY=new Factory<>(PersistentLightCache::new,PersistentLightCache::load,DataFixTypes.SAVED_DATA_COMMAND_STORAGE);
+    // Initialize world-storage/data-fixer integration only when a live level
+    // requests it. Pure NBT roundtrip checks do not need the game bootstrap.
+    private static final class Storage {
+        static final Factory<PersistentLightCache> FACTORY=new Factory<>(PersistentLightCache::new,PersistentLightCache::load,DataFixTypes.SAVED_DATA_COMMAND_STORAGE);
+    }
     record Entry(LampSpec spec,Direction facing,boolean extended,int bounces,int shadows,int coverage,Map<Long,int[]> direct,Map<Long,int[]> combined){
         long bytes(){return 128L+16448L*(direct.size()+combined.size());}
         boolean matches(LampSpec spec,Direction facing,boolean extended,int bounces,int shadows){
@@ -30,7 +34,7 @@ final class PersistentLightCache extends SavedData {
     private final Map<Long,Entry> entries=new LinkedHashMap<>(16,.75f,true);
     private long bytes;
     static PersistentLightCache get(ServerLevel level){
-        return level.getDataStorage().computeIfAbsent(FACTORY,"industriallight_field_cache");
+        return level.getDataStorage().computeIfAbsent(Storage.FACTORY,"industriallight_field_cache");
     }
     Entry find(BlockPos pos){return entries.get(pos.asLong());}
     int size(){return entries.size();}
