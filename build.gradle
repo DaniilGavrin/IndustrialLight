@@ -188,3 +188,13 @@ tasks.register('verifyLightWorkers', JavaExec) {
     jvmArgs '-Dindustriallight.workers=4'
 }
 tasks.named('check') { dependsOn tasks.named('verifyLightWorkers') }
+
+// Roundtrip the native SavedData representation without opening a world.
+tasks.register('verifyPersistentLightCache', JavaExec) {
+    javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'ru.bytewizard.industriallight.light.PersistentLightCacheCheck'
+    jvmArgs '-Dindustriallight.diskCacheMiB=64'
+}
+tasks.named('check') { dependsOn tasks.named('verifyPersistentLightCache') }

@@ -61,7 +61,7 @@ final class PersistentLightCache extends SavedData {
                 if(level.hasChunk(x,z))mask|=bit(p,x,z);
         return mask;
     }
-    private static PersistentLightCache load(CompoundTag tag,HolderLookup.Provider lookup){
+    static PersistentLightCache load(CompoundTag tag,HolderLookup.Provider lookup){
         var cache=new PersistentLightCache();
         if(tag.getInt("Version")!=VERSION||LIMIT==0)return cache;
         ListTag list=tag.getList("Sources",Tag.TAG_COMPOUND);
@@ -87,8 +87,7 @@ final class PersistentLightCache extends SavedData {
         return cache;
     }
     private static Map<Long,int[]> readSections(CompoundTag tag,String name,BlockPos pos,int coverage){
-        if(!tag.contains(name,Tag.TAG_LIST))throw new IllegalArgumentException("missing section list");
-        ListTag list=tag.getList(name,Tag.TAG_COMPOUND);
+        if(!(tag.get(name) instanceof ListTag list)||(!list.isEmpty()&&list.getElementType()!=Tag.TAG_COMPOUND))throw new IllegalArgumentException("invalid section list");
         if(list.size()>MAX_SECTIONS)throw new IllegalArgumentException("section count");
         Map<Long,int[]> map=new HashMap<>();
         for(int i=0;i<list.size();i++){

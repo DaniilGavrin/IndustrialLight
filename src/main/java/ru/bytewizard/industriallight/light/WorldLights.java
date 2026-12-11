@@ -212,6 +212,7 @@ public final class WorldLights {
         LampSpec spec=settings.apply(s.local);
         var e=cache(level).find(s.pos);
         if(e==null||!spec.emitting()||!e.matches(spec,facing,extended,settings.bounces(),settings.shadowSamples())){
+            if(e!=null)cache(level).forget(s.pos);
             diskMisses++;return;
         }
         s.spec=spec;s.linearColor=spec.linearColor();s.facing=facing;s.extended=extended;
