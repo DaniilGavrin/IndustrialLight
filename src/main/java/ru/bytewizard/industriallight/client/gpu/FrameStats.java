@@ -8,16 +8,19 @@ final class FrameStats {
     private final double[] samples=new double[240];
     private int count,cursor;
     private long previous;
-    void reset(){count=cursor=0;previous=0;}
+    private double smoothed;
+    void reset(){count=cursor=0;previous=0;smoothed=0;}
     void pause(){previous=0;}
     void record(long now){
         long delta=now-previous;
         if(previous!=0&&delta>0){
             samples[cursor]=delta/1e6;
+            smoothed=smoothed==0?samples[cursor]:smoothed*.95+samples[cursor]*.05;
             cursor=(cursor+1)%samples.length;count=Math.min(count+1,samples.length);
         }
         previous=now;
     }
+    double smoothedMillis(){return smoothed;}
     String status(){
         if(count==0)return "frame stats=warming up";
         double[] a=Arrays.copyOf(samples,count);Arrays.sort(a);

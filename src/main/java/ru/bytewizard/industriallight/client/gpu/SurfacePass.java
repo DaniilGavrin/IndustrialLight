@@ -35,6 +35,7 @@ public final class SurfacePass {
     private static boolean tracingMode(){return effectiveMode()==Mode.TRACE||effectiveMode()==Mode.PATH;}
     private static final EffectTargets effects=new EffectTargets();
     private static final FrameStats frameStats=new FrameStats();
+    private static long lastWorkerFeedback;
     public static void resetBenchmark(){frameStats.reset();}
     private static void resetHistory(){effects.invalidate();frameStats.reset();}
     private static boolean fogEnabled=true,bloomEnabled=true,temporalEnabled=true,adaptiveSampling=true;
@@ -79,7 +80,7 @@ public final class SurfacePass {
     }
     public static void tick(){
         var mc=Minecraft.getInstance();
-        if(world!=mc.level){release();frameStats.reset();scene.reset();scene.atlas.reset();world=mc.level;failed=false;traceFailed=false;pathFailed=false;idleTicks=0;}
+        if(world!=mc.level){ru.bytewizard.industriallight.light.LightWorkers.clearClientFrame();release();frameStats.reset();scene.reset();scene.atlas.reset();world=mc.level;failed=false;traceFailed=false;pathFailed=false;idleTicks=0;}
         if(mode==Mode.OFF||ClientField.size()==0){
             SceneChanges.apply(scene,null);
             if(++idleTicks==100||mode==Mode.OFF){releaseBuffers();scene.reset();}
@@ -96,7 +97,13 @@ public final class SurfacePass {
     }
     public static void render(RenderLevelStageEvent event){
         var mc=Minecraft.getInstance();
-        if(mc.level!=null&&!mc.isPaused())frameStats.record(System.nanoTime());else frameStats.pause();
+        if(mc.level!=null&&!mc.isPaused()){
+            long now=System.nanoTime();frameStats.record(now);
+            if(mc.getSingleplayerServer()!=null&&now-lastWorkerFeedback>=250_000_000L){
+                lastWorkerFeedback=now;
+                ru.bytewizard.industriallight.light.LightWorkers.reportClientFrame(frameStats.smoothedMillis());
+            }
+        }else frameStats.pause();
         if(mode==Mode.OFF||failed)return;
         if(!GpuDiagnostics.fieldReady()){detail="GPU field probe unavailable";return;}
         if(mc.level==null||ClientField.size()==0){detail="no light sections";return;}

@@ -176,3 +176,15 @@ tasks.register('verifyLightMath', JavaExec) {
     mainClass = 'ru.bytewizard.industriallight.light.LightMathCheck'
 }
 tasks.named('check') { dependsOn tasks.named('verifyLightMath') }
+
+// Exercises the actual worker implementation, independent of Minecraft runtime.
+tasks.register('verifyLightWorkers', JavaExec) {
+    javaLauncher = javaToolchains.launcherFor {
+        languageVersion = JavaLanguageVersion.of(21)
+    }
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'ru.bytewizard.industriallight.light.LightWorkersCheck'
+    jvmArgs '-Dindustriallight.workers=4'
+}
+tasks.named('check') { dependsOn tasks.named('verifyLightWorkers') }

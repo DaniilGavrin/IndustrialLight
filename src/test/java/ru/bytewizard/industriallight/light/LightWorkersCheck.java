@@ -29,6 +29,18 @@ public final class LightWorkersCheck {
             check(Arrays.equals(expected,job.result()),"parallel bounce differs");
             workerNs+=(long)(job.millis()*1e6);incoming=job.result();
         }
+        // Verify that later slices cannot publish a noncontiguous prefix, and
+        // all ready values have the expected visibility after release.
+        var latch=new java.util.concurrent.CountDownLatch(1);
+        var prefix=LightWorkers.submit(4096,true,i->{
+            if(i==0)try{if(!latch.await(5,TimeUnit.SECONDS))throw new IllegalStateException("test latch timeout");}
+            catch(InterruptedException e){Thread.currentThread().interrupt();throw new IllegalStateException(e);}
+            return i*3;
+        });
+        check(prefix!=null,"prefix submission");
+        try{Thread.sleep(10);check(prefix.readyPrefix()==0,"out-of-order prefix");}finally{latch.countDown();}
+        await(prefix);check(prefix.readyPrefix()==4096,"complete prefix");
+        for(int i=0;i<4096;i++)check(prefix.readyValue(i)==i*3,"published value");
         var failure=LightWorkers.submit(4096,i->{throw new IllegalArgumentException("test");});
         check(failure!=null,"failure submission");await(failure);check(failure.failure()!=null,"worker failure not surfaced");
         var cancel=LightWorkers.submit(50000,i->i*i);check(cancel!=null,"cancel submission");cancel.cancel();await(cancel);

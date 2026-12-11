@@ -18,25 +18,42 @@ public final class LightWorkers {
             t.setDaemon(true);t.setPriority(Thread.NORM_PRIORITY-1);return t;
         });
     private static long nextAdjustment;
-    private static int target=Math.max(1,Math.min(4,MAX));
+    private static volatile int target=Math.max(1,Math.min(4,MAX));
+    private static volatile long clientAt;
+    private static volatile double clientMs,clientBaseline;
     static{POOL.allowCoreThreadTimeOut(true);}
     private LightWorkers(){}
     public static boolean enabled(){return MAX>0;}
     public static boolean available(){return enabled()&&POOL.getQueue().remainingCapacity()>=PARTS+16;}
     public static boolean availableDirect(){return enabled()&&POOL.getQueue().remainingCapacity()>=PARTS;}
+    /** Integrated-client feedback only. A slower GPU is not by itself a CPU
+     * problem: compare loaded frame intervals to an idle-worker baseline. */
+    public static void reportClientFrame(double ms){
+        if(!Double.isFinite(ms)||ms<=0)return;
+        clientMs=ms;
+        if(POOL.getActiveCount()==0&&POOL.getQueue().isEmpty())
+            clientBaseline=clientBaseline==0?ms:clientBaseline*.9+ms*.1;
+        clientAt=System.nanoTime();
+    }
+    public static void clearClientFrame(){clientAt=0;clientMs=clientBaseline=0;}
+    public static boolean clientPressure(){
+        if(clientAt==0||System.nanoTime()-clientAt>2_000_000_000L)return false;
+        double base=clientBaseline;
+        return clientMs>(base>0?Math.max(base*1.25,base+3):25);
+    }
     /** Slow increase, fast decrease. Never waits for workers to finish. */
     public static synchronized void adapt(double mspt){
         if(!enabled())return;
         long now=System.nanoTime();if(now<nextAdjustment)return;
         nextAdjustment=now+1_000_000_000L;
         int next=target;
-        if(mspt>44)next=Math.max(1,target/2);
+        if(mspt>44||clientPressure())next=Math.max(1,target/2);
         else if(mspt<28&&POOL.getActiveCount()>=target)next=Math.min(MAX,target+1);
         if(next>target){POOL.setMaximumPoolSize(next);POOL.setCorePoolSize(next);}
         else if(next<target){POOL.setCorePoolSize(next);POOL.setMaximumPoolSize(next);}
         target=next;
     }
-    public static String status(){return "workers="+(enabled()?target:0)+"/"+MAX+", worker active="+POOL.getActiveCount()+", worker queued="+POOL.getQueue().size();}
+    public static String status(){return "workers="+(enabled()?target:0)+"/"+MAX+", worker active="+POOL.getActiveCount()+", worker queued="+POOL.getQueue().size()+", client pressure="+clientPressure();}
     public static final class Job {
         private final int[] output;
         private final AtomicInteger left;
