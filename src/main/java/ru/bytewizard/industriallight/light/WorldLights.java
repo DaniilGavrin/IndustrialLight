@@ -50,7 +50,12 @@ public final class WorldLights {
     private boolean bound;
     private int activeGrids;
     private long solvedCells;
-    private double solverMs;
+    private double solverMs,workerMs;
+    private long workerCells,workerJobs,workerFailures,solidSkips;
+    private record Receiver(double height,boolean opaqueFull){}
+    // Shared only within this server tick: never cache live world objects on a worker.
+    private final Map<Long,Receiver> receiverCache=new HashMap<>();
+    private final Map<Long,Boolean> loadedCache=new HashMap<>();
     private final Map<Long,Set<Source>> sourceIndex=new HashMap<>();
     private final Map<BlockPos,Mutation> invalidatedBlocks=new HashMap<>();
     private final ru.bytewizard.industriallight.network.SectionSync sync=new ru.bytewizard.industriallight.network.SectionSync();
@@ -61,6 +66,9 @@ public final class WorldLights {
         Direction facing=Direction.EAST;
         boolean extended;
         BounceGrid grid;
+        LightWorkers.Job giWork;
+        int[] giIndices;
+        boolean workerFallback;
         int[] incoming,next;
         final Set<Long> writable=new HashSet<>();
         final Set<BlockPos> edits=new LinkedHashSet<>(),directEdits=new LinkedHashSet<>();
@@ -105,7 +113,10 @@ public final class WorldLights {
         if(event.getLevel() instanceof ServerLevel level){WorldLights w=existing(level);if(w!=null)w.chunks.add(new ChunkChange(event.getChunk().getPos(),true));}
     }
     public static void levelUnload(LevelEvent.Unload event){
-        if(event.getLevel() instanceof ServerLevel level)WORLDS.remove(level);
+        if(event.getLevel() instanceof ServerLevel level){
+            WorldLights w=WORLDS.remove(level);
+            if(w!=null)for(Source s:w.sources.values())w.releaseGrid(s);
+        }
     }
     public static void tick(LevelTickEvent.Post event){
         if(event.getLevel() instanceof ServerLevel level){WorldLights w=existing(level);if(w!=null)w.update(level);}
@@ -118,7 +129,7 @@ public final class WorldLights {
     public static void forgetPlayer(java.util.UUID player){synchronized(WORLDS){for(WorldLights w:WORLDS.values())w.sync.forget(player);}}
     public static String stats(ServerLevel level){
         WorldLights w=existing(level);
-        return w==null?"sources=0, pending=0, sections=0":"sources="+w.sources.size()+", pending="+w.pending()+", direct pending="+w.directQueue.size()+", GI pending="+w.giQueue.size()+", sections="+w.field.sections()+", GI bounces="+w.giBounces+", shadow samples="+w.shadowSamples+", optics=diffuse-area, area samples="+DiffuseAreaLight.samples(w.shadowSamples)+", GI above="+GI_ABOVE+", active grids="+w.activeGrids+", local jobs="+w.localJobs+", local rays="+w.localRays+", local GI="+w.localGather+", GI cache="+w.giCache.size()+", processed cells="+w.solvedCells+", solver ms="+String.format(java.util.Locale.ROOT,"%.3f",w.solverMs)+", "+w.sync.stats();
+        return w==null?"sources=0, pending=0, sections=0":"sources="+w.sources.size()+", pending="+w.pending()+", direct pending="+w.directQueue.size()+", GI pending="+w.giQueue.size()+", sections="+w.field.sections()+", GI bounces="+w.giBounces+", shadow samples="+w.shadowSamples+", optics=diffuse-area, area samples="+DiffuseAreaLight.samples(w.shadowSamples)+", GI above="+GI_ABOVE+", active grids="+w.activeGrids+", local jobs="+w.localJobs+", local rays="+w.localRays+", local GI="+w.localGather+", GI cache="+w.giCache.size()+", "+LightWorkers.status()+", worker jobs="+w.workerJobs+", worker cells="+w.workerCells+", worker failures="+w.workerFailures+", worker ms="+String.format(java.util.Locale.ROOT,"%.2f",w.workerMs)+", solid skips="+w.solidSkips+", processed cells="+w.solvedCells+", solver ms="+String.format(java.util.Locale.ROOT,"%.3f",w.solverMs)+", "+w.sync.stats();
     }
     /** Read-only scan of published fields, bounded to 27 nearest sections. */
     public static String giReport(ServerLevel level,BlockPos near){
@@ -164,7 +175,9 @@ public final class WorldLights {
         // Do not repeatedly spend the cell budget on GI jobs waiting for a scratch grid.
         for(int i=giQueue.size();i>0;i--){
             Source s=giQueue.removeFirst();
-            if(s.phase!=1||s.grid!=null||activeGrids<MAX_ACTIVE_GRIDS)return s;
+            boolean waiting=s.phase==2&&LightWorkers.enabled()&&!s.workerFallback&&
+                (s.giWork!=null?!s.giWork.done():!LightWorkers.available());
+            if(!waiting&&(s.phase!=1||s.grid!=null||activeGrids<MAX_ACTIVE_GRIDS))return s;
             giQueue.addLast(s);
         }
         return null;
@@ -239,10 +252,17 @@ public final class WorldLights {
         if(!s.edits.isEmpty())beginPatch(s);else if(again)refreshGi(s);
     }
     private void releaseGrid(Source s){
+        if(s.giWork!=null)s.giWork.cancel();
+        s.giWork=null;s.giIndices=null;s.workerFallback=false;
         if(s.grid!=null){activeGrids--;s.grid=null;s.incoming=null;s.next=null;}
     }
     private void update(ServerLevel level){
         bind(level);
+        receiverCache.clear();loadedCache.clear();
+        double mspt=level.getServer().getAverageTickTimeNanos()/1_000_000.0;
+        LightWorkers.adapt(mspt);
+        // Reserve headroom for the rest of the tick. The configured cap still applies.
+        long tickBudget=Math.min(TIME_BUDGET,(long)(Math.max(3,Math.min(30,45-mspt))*1_000_000L));
         settings=GlobalLights.get(level);
         if(settingsRevision!=settings.revision()){
             boolean solverChanged=giBounces!=settings.bounces()||shadowSamples!=settings.shadowSamples();
@@ -301,7 +321,7 @@ public final class WorldLights {
         int remaining=BUDGET;
         long start=System.nanoTime();
         Set<Source> progressive=new LinkedHashSet<>();
-        while(remaining>0&&pending()>0&&System.nanoTime()-start<TIME_BUDGET){
+        while(remaining>0&&pending()>0&&System.nanoTime()-start<tickBudget){
             Source s=poll();if(s==null)break;s.queued=false;
             if(!s.spec.emitting())continue;
             if(s.phase==1&&s.grid==null){
@@ -311,7 +331,8 @@ public final class WorldLights {
             for(int i=0;i<batch&&s.phase<4;i++){
                 step(level,s);solvedCells++;remaining--;
                 if(s.phase==1&&s.grid==null)break;
-                if((i&7)==7&&System.nanoTime()-start>=TIME_BUDGET)break;
+                if(s.phase==2&&LightWorkers.enabled()&&!s.workerFallback&&(s.giWork!=null||!LightWorkers.available()))break;
+                if((i&7)==7&&System.nanoTime()-start>=tickBudget)break;
             }
             if(s.phase==0&&!s.retaining)progressive.add(s);
             if(s.phase<4)enqueue(s);
@@ -324,6 +345,7 @@ public final class WorldLights {
         sync.tick(level,merged);
     }
     private void step(ServerLevel level,Source s){
+        if(s.phase==2&&LightWorkers.enabled()&&!s.workerFallback&&parallelBounce(s))return;
         if(s.localPatch){stepPatch(level,s);return;}
         if(s.phase==0){
             solve(level,s,DIRECT_CELLS[s.cursor++]);
@@ -367,20 +389,67 @@ public final class WorldLights {
             }
         }
     }
+    /** Snapshot references are read-only for the duration of one bounce. Each
+     * slice writes its own output indices. The server never waits for a job. */
+    private boolean parallelBounce(Source s){
+        if(s.giWork==null){
+            final BounceGrid grid=s.grid;
+            final int[] incoming=s.incoming;
+            final int[] indices=s.localPatch?s.patchAffected.stream().toArray():null;
+            final int range=s.spec.range(),fx=s.facing.getStepX(),fz=s.facing.getStepZ();
+            final boolean extended=s.extended;
+            int count=indices==null?GRID_CELLS:indices.length;
+            s.giWork=LightWorkers.submit(count,i->{
+                int n=indices==null?i:indices[i];
+                int dx=n%SIZE-GRID_RADIUS,dz=n/SIZE%SIZE-GRID_RADIUS,dy=n/(SIZE*SIZE)-GI_ABOVE;
+                int dist=dx*dx+dz*dz+dy*dy;
+                if(extended){int x=dx-fx,z=dz-fz;dist=Math.min(dist,x*x+z*z+dy*dy);}
+                return dist<=range*range?grid.gather(n,incoming,GI_RANGE):0;
+            });
+            if(s.giWork!=null){s.giIndices=indices;workerJobs++;}
+            return true;
+        }
+        if(!s.giWork.done())return true;
+        LightWorkers.Job job=s.giWork;s.giWork=null;
+        if(job.failure()!=null){
+            workerFailures++;s.workerFallback=true;s.giIndices=null;
+            com.mojang.logging.LogUtils.getLogger().warn("IndustrialLight worker failed; using serial GI for this build",job.failure());
+            return false;
+        }
+        int[] result=job.result(),indices=s.giIndices;s.giIndices=null;
+        workerMs=job.millis();workerCells+=result.length;solvedCells+=result.length-1;
+        if(!s.localPatch){
+            s.next=result;s.bounceLayers[s.bounce]=result;s.cursor=0;s.phase=3;
+        }else{
+            localGather+=result.length;
+            for(int i=0;i<result.length;i++){
+                int n=indices[i],v=result[i];
+                if(v!=s.next[n]){s.next[n]=v;s.patchNextChanged.set(n);s.patchChanged.set(n);}
+            }
+            s.bounceLayers[s.bounce]=s.next;
+            if(++s.bounce<giBounces){s.incoming=s.next;s.patchIncomingChanged=s.patchNextChanged;preparePatchBounce(s);}
+            else{s.phase=3;s.cursor=0;s.patchCombined=new HashMap<>(s.complete);}
+        }
+        return true;
+    }
     private int directValue(ServerLevel level,Source s,int n){
         int dx=n%SIZE-GRID_RADIUS,dz=(n/SIZE)%SIZE-GRID_RADIUS,dy=n/(SIZE*SIZE);
         BlockPos target=s.pos.offset(dx,-dy,dz);
         if(level.isOutsideBuildHeight(target)||!loaded(level,s.pos,target))return 0;
         // A cell containing farmland or a bottom slab still contains free air above
         // its collision shape. Sample that air, not the solid center of the block.
-        var shape=level.getBlockState(target).getCollisionShape(level,target);
-        // The entire ceiling layer is represented by air close to the diffuser,
-        // not an arbitrary center half a block below it.
+        Receiver receiver=receiverCache.computeIfAbsent(target.asLong(),key->{
+            var state=level.getBlockState(target);
+            var shape=state.getCollisionShape(level,target);
+            double top=shape.isEmpty()?0:shape.max(Direction.Axis.Y);
+            boolean full=!shape.isEmpty()&&net.minecraft.world.level.block.Block.isShapeFullBlock(shape)
+                &&!state.is(ru.bytewizard.industriallight.material.MaterialEncoding.TRANSMISSIVE);
+            return new Receiver(top,full);
+        });
+        // The center of a full opaque receiver is blocked for every area ray.
+        if(receiver.opaqueFull()){solidSkips++;return 0;}
         double y=DiffuseAreaLight.sampleHeight(dy);
-        if(!shape.isEmpty()){
-            double top=shape.max(Direction.Axis.Y);
-            if(top>=.5&&top<1.0)y=(top+1.0)*.5;
-        }
+        if(receiver.height()>=.5&&receiver.height()<1.0)y=(receiver.height()+1.0)*.5;
         Vec3 end=new Vec3(target.getX()+.5,target.getY()+y,target.getZ()+.5);
         int packed=segment(level,s,s.pos,end);
         if(s.extended){
@@ -560,10 +629,14 @@ public final class WorldLights {
         }
         return LightMath.packRgb(r/255.0,g/255.0,b/255.0);
     }
-    private static boolean loaded(ServerLevel level,BlockPos a,BlockPos b){
+    private boolean loaded(ServerLevel level,BlockPos a,BlockPos b){
         int x0=Math.min(a.getX(),b.getX())>>4,x1=Math.max(a.getX(),b.getX())>>4;
         int z0=Math.min(a.getZ(),b.getZ())>>4,z1=Math.max(a.getZ(),b.getZ())>>4;
-        for(int x=x0;x<=x1;x++)for(int z=z0;z<=z1;z++)if(!level.hasChunk(x,z))return false;
+        for(int x=x0;x<=x1;x++)for(int z=z0;z<=z1;z++){
+            long key=ChunkPos.asLong(x,z);Boolean available=loadedCache.get(key);
+            if(available==null){available=level.hasChunk(x,z);loadedCache.put(key,available);}
+            if(!available)return false;
+        }
         return true;
     }
     private void publish(){
