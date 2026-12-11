@@ -47,7 +47,13 @@ public final class WorldLights {
     private final ConcurrentLinkedQueue<Mutation> changes=new ConcurrentLinkedQueue<>();
     private record ChunkChange(ChunkPos pos,boolean discard){}
     private final ConcurrentLinkedQueue<ChunkChange> chunks=new ConcurrentLinkedQueue<>();
-    private boolean bound;
+    private boolean bound,firstPublish;
+    // Load notifications may precede FULL availability. Discover only already
+    // available chunks on the server thread, never force a chunk load here.
+    private final Set<ChunkPos> undiscovered=java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private record PlantUpdate(BlockPos pos,net.minecraft.world.level.block.Block block,Direction direction){}
+    private final Set<PlantUpdate> deferredPlants=new LinkedHashSet<>();
+    private long deferredRandomTicks,deferredScheduledTicks,deferredShapes,replayedShapes;
     private int activeGrids;
     private long solvedCells;
     private double solverMs,workerMs,lastRebuildMs;
@@ -90,6 +96,7 @@ public final class WorldLights {
         Map<Long,int[]> patchCombined;
         final Set<Long> patchWritable=new HashSet<>();
         boolean queued,invalid=true,discardPublished=true,retaining,giAgain;
+        boolean initialReady;
         Map<Long,int[]> complete=Map.of(),direct=Map.of(),pendingDirect=Map.of(),building=new HashMap<>();
         Source(BlockPos p,LampSpec local,LampSpec spec){pos=p.immutable();this.local=local;this.spec=spec;linearColor=spec.linearColor();}
     }
@@ -115,11 +122,14 @@ public final class WorldLights {
         WorldLights w=existing(level);
         if(w!=null&&w.sourceIndex.containsKey(LightField.section(pos)))w.changes.add(new Mutation(pos.immutable(),false,true));
     }
+    public static void levelLoad(LevelEvent.Load event){
+        if(event.getLevel() instanceof ServerLevel level)of(level);
+    }
     public static void chunkLoad(ChunkEvent.Load event){
-        if(event.getLevel() instanceof ServerLevel level){WorldLights w=existing(level);if(w!=null)w.chunks.add(new ChunkChange(event.getChunk().getPos(),false));}
+        if(event.getLevel() instanceof ServerLevel level)of(level).undiscovered.add(event.getChunk().getPos());
     }
     public static void chunkUnload(ChunkEvent.Unload event){
-        if(event.getLevel() instanceof ServerLevel level){WorldLights w=existing(level);if(w!=null)w.chunks.add(new ChunkChange(event.getChunk().getPos(),true));}
+        if(event.getLevel() instanceof ServerLevel level){WorldLights w=existing(level);if(w!=null){w.undiscovered.remove(event.getChunk().getPos());w.chunks.add(new ChunkChange(event.getChunk().getPos(),true));}}
     }
     public static void levelUnload(LevelEvent.Unload event){
         if(event.getLevel() instanceof ServerLevel level){
@@ -130,6 +140,73 @@ public final class WorldLights {
     public static void tick(LevelTickEvent.Post event){
         if(event.getLevel() instanceof ServerLevel level){WorldLights w=existing(level);if(w!=null)w.update(level);}
     }
+    /** Readiness is distinct from brightness. Zero remains a valid light value.
+     * Only unknown startup/streaming coverage suspends destructive updates. */
+    private boolean waitingForLight(BlockPos pos){
+        if(!firstPublish)return true;
+        if(!undiscovered.isEmpty()){
+            int x=pos.getX()>>4,z=pos.getZ()>>4;
+            int reach=(GRID_RADIUS+15)/16;
+            for(int dx=-reach;dx<=reach;dx++)for(int dz=-reach;dz<=reach;dz++)
+                if(undiscovered.contains(new ChunkPos(x+dx,z+dz)))return true;
+        }
+        Set<Source> nearby=sourceIndex.get(LightField.section(pos));
+        if(nearby!=null)for(Source s:nearby){
+            if(s.initialReady||!s.spec.emitting())continue;
+            int dx=pos.getX()-s.pos.getX(),dy=pos.getY()-s.pos.getY(),dz=pos.getZ()-s.pos.getZ();
+            if(Math.abs(dx)<=GRID_RADIUS&&Math.abs(dz)<=GRID_RADIUS&&dy>=-RADIUS&&dy<=GI_ABOVE)return true;
+        }
+        return false;
+    }
+    public static boolean deferRandomTick(ServerLevel level,BlockPos pos){
+        WorldLights w=existing(level);
+        if(w==null||!w.waitingForLight(pos))return false;
+        w.deferredRandomTicks++;return true;
+    }
+    public static boolean deferPlantTick(ServerLevel level,BlockPos pos){
+        WorldLights w=existing(level);
+        if(w==null||!w.waitingForLight(pos))return false;
+        w.deferredScheduledTicks++;return true;
+    }
+    public static boolean deferPlantShape(ServerLevel level,BlockPos pos,BlockState state,Direction direction){
+        WorldLights w=existing(level);
+        if(w==null||!w.waitingForLight(pos))return false;
+        w.deferredPlants.add(new PlantUpdate(pos.immutable(),state.getBlock(),direction));
+        w.deferredShapes++;return true;
+    }
+    private void discover(ServerLevel level){
+        int count=0;
+        for(ChunkPos pos:undiscovered){
+            var chunk=level.getChunkSource().getChunkNow(pos.x,pos.z);
+            if(chunk==null)continue;
+            for(BlockPos at:new HashSet<>(chunk.getBlockEntitiesPos())){
+                BlockState state=chunk.getBlockState(at);
+                if(state.is(IndustrialLight.PROBE.get())&&!ProbeLamp.tail(state)
+                    &&chunk.getBlockEntity(at) instanceof ru.bytewizard.industriallight.ProbeLampEntity entity)
+                    observe(level,at,entity.spec());
+            }
+            undiscovered.remove(pos);
+            chunks.add(new ChunkChange(pos,false));
+            if(++count>=64)break;
+        }
+    }
+    private void replayPlants(ServerLevel level){
+        if(deferredPlants.isEmpty())return;
+        List<PlantUpdate> ready=new ArrayList<>();
+        for(var it=deferredPlants.iterator();it.hasNext()&&ready.size()<256;){
+            PlantUpdate p=it.next();
+            if(!level.hasChunkAt(p.pos())||!level.hasChunkAt(p.pos().relative(p.direction()))||waitingForLight(p.pos()))continue;
+            it.remove();ready.add(p);
+        }
+        for(PlantUpdate p:ready){
+            BlockState state=level.getBlockState(p.pos());
+            if(!state.is(p.block()))continue;
+            BlockPos neighbor=p.pos().relative(p.direction());
+            BlockState next=state.updateShape(p.direction(),level.getBlockState(neighbor),level,p.pos(),neighbor);
+            net.minecraft.world.level.block.Block.updateOrDestroy(state,next,level,p.pos(),3);
+            replayedShapes++;
+        }
+    }
     public static int sample(ServerLevel level,BlockPos pos){WorldLights w=existing(level);return w==null?0:w.field.sample(pos);}
     public static int sampleDirect(ServerLevel level,BlockPos pos){
         WorldLights w=existing(level);if(w==null)return 0;
@@ -138,7 +215,7 @@ public final class WorldLights {
     public static void forgetPlayer(java.util.UUID player){synchronized(WORLDS){for(WorldLights w:WORLDS.values())w.sync.forget(player);}}
     public static String stats(ServerLevel level){
         WorldLights w=existing(level);
-        return w==null?"sources=0, pending=0, sections=0":"sources="+w.sources.size()+", pending="+w.pending()+", direct pending="+w.directQueue.size()+", GI pending="+w.giQueue.size()+", sections="+w.field.sections()+", GI bounces="+w.giBounces+", shadow samples="+w.shadowSamples+", optics=diffuse-area, area samples="+DiffuseAreaLight.samples(w.shadowSamples)+", GI above="+GI_ABOVE+", active grids="+w.activeGrids+", local jobs="+w.localJobs+", local rays="+w.localRays+", local GI="+w.localGather+", GI cache="+w.giCache.size()+", "+LightWorkers.status()+", worker jobs="+w.workerJobs+", worker cells="+w.workerCells+", worker failures="+w.workerFailures+", worker ms="+String.format(java.util.Locale.ROOT,"%.2f",w.workerMs)+", rebuild elapsed ms="+(w.busySince==0?0:(System.nanoTime()-w.busySince)/1_000_000L)+", last rebuild ms="+String.format(java.util.Locale.ROOT,"%.1f",w.lastRebuildMs)+", direct worker jobs="+w.directWorkerJobs+", direct worker cells="+w.directWorkerCells+", direct fallbacks="+w.directFallbacks+", snapshot cells="+w.snapshotCells+", active snapshots="+w.activeSnapshots+", solid skips="+w.solidSkips+", processed cells="+w.solvedCells+", solver ms="+String.format(java.util.Locale.ROOT,"%.3f",w.solverMs)+", "+w.sync.stats();
+        return w==null?"sources=0, pending=0, sections=0":"sources="+w.sources.size()+", pending="+w.pending()+", light bootstrap sources="+w.sources.values().stream().filter(s->!s.initialReady&&s.spec.emitting()).count()+", undiscovered chunks="+w.undiscovered.size()+", deferred random ticks="+w.deferredRandomTicks+", deferred plant ticks="+w.deferredScheduledTicks+", deferred plant shapes="+w.deferredShapes+", replayed plant shapes="+w.replayedShapes+", waiting plant shapes="+w.deferredPlants.size()+", direct pending="+w.directQueue.size()+", GI pending="+w.giQueue.size()+", sections="+w.field.sections()+", GI bounces="+w.giBounces+", shadow samples="+w.shadowSamples+", optics=diffuse-area, area samples="+DiffuseAreaLight.samples(w.shadowSamples)+", GI above="+GI_ABOVE+", active grids="+w.activeGrids+", local jobs="+w.localJobs+", local rays="+w.localRays+", local GI="+w.localGather+", GI cache="+w.giCache.size()+", "+LightWorkers.status()+", worker jobs="+w.workerJobs+", worker cells="+w.workerCells+", worker failures="+w.workerFailures+", worker ms="+String.format(java.util.Locale.ROOT,"%.2f",w.workerMs)+", rebuild elapsed ms="+(w.busySince==0?0:(System.nanoTime()-w.busySince)/1_000_000L)+", last rebuild ms="+String.format(java.util.Locale.ROOT,"%.1f",w.lastRebuildMs)+", direct worker jobs="+w.directWorkerJobs+", direct worker cells="+w.directWorkerCells+", direct fallbacks="+w.directFallbacks+", snapshot cells="+w.snapshotCells+", active snapshots="+w.activeSnapshots+", solid skips="+w.solidSkips+", processed cells="+w.solvedCells+", solver ms="+String.format(java.util.Locale.ROOT,"%.3f",w.solverMs)+", "+w.sync.stats();
     }
     /** Read-only scan of published fields, bounded to 27 nearest sections. */
     public static String giReport(ServerLevel level,BlockPos near){
@@ -263,6 +340,7 @@ public final class WorldLights {
         s.retaining=false;s.pendingDirect=Map.of();s.building=new HashMap<>();s.writable.clear();s.giAgain=false;releaseGrid(s);
         clearPatch(s);s.bounceLayers=null;
         if(!s.edits.isEmpty())beginPatch(s);else if(again)refreshGi(s);
+        if(!s.queued&&!s.invalid&&s.edits.isEmpty())s.initialReady=true;
     }
     private void clearDirect(Source s){
         if(s.directWork!=null)s.directWork.cancel();s.directWork=null;
@@ -282,6 +360,7 @@ public final class WorldLights {
         // Reserve headroom for the rest of the tick. The configured cap still applies.
         long tickBudget=Math.min(TIME_BUDGET,(long)(Math.max(3,Math.min(LightWorkers.clientPressure()?8:30,45-mspt))*1_000_000L));
         settings=GlobalLights.get(level);
+        discover(level);
         if(settingsRevision!=settings.revision()){
             boolean solverChanged=giBounces!=settings.bounces()||shadowSamples!=settings.shadowSamples();
             settingsRevision=settings.revision();giBounces=settings.bounces();shadowSamples=settings.shadowSamples();
@@ -314,7 +393,10 @@ public final class WorldLights {
         for(ChunkChange change;(change=chunks.poll())!=null;){
             ChunkPos c=change.pos();
             for(Source s:sources.values())if(s.pos.getX()+GRID_RADIUS>=c.getMinBlockX()&&s.pos.getX()-GRID_RADIUS<=c.getMaxBlockX()
-                &&s.pos.getZ()+GRID_RADIUS>=c.getMinBlockZ()&&s.pos.getZ()-GRID_RADIUS<=c.getMaxBlockZ()){invalidate(s,false);}
+                &&s.pos.getZ()+GRID_RADIUS>=c.getMinBlockZ()&&s.pos.getZ()-GRID_RADIUS<=c.getMaxBlockZ()){
+                    if(!change.discard())s.initialReady=false;
+                    invalidate(s,false);
+                }
         }
         for(var it=sources.values().iterator();it.hasNext();){
             Source s=it.next();
@@ -362,6 +444,9 @@ public final class WorldLights {
         for(Source s:progressive)if(s.phase==0)publishDirect(s,false);
         solverMs=(System.nanoTime()-start)/1e6;
         publish();
+        firstPublish=true;
+        // Only release readiness after the complete server field is published.
+        replayPlants(level);
         sync.tick(level,merged);
         if(pending()==0&&busySince!=0){lastRebuildMs=(System.nanoTime()-busySince)/1e6;busySince=0;}
     }

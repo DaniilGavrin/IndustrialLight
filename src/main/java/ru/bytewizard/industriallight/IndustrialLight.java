@@ -33,6 +33,7 @@ public final class IndustrialLight {
     public IndustrialLight(IEventBus bus,ModContainer container){
         BLOCKS.register(bus);ITEMS.register(bus);ENTITIES.register(bus);TABS.register(bus);
         bus.addListener(ru.bytewizard.industriallight.network.SectionPacket::register);
+        NeoForge.EVENT_BUS.addListener(WorldLights::levelLoad);
         NeoForge.EVENT_BUS.addListener(WorldLights::tick);
         NeoForge.EVENT_BUS.addListener(WorldLights::chunkLoad);
         NeoForge.EVENT_BUS.addListener(WorldLights::chunkUnload);
