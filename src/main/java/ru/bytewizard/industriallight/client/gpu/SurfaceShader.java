@@ -17,6 +17,10 @@ final class SurfaceShader {
         uniform sampler2D effects;
         uniform sampler2D bloom;
         uniform sampler2D effectNormals;
+        uniform int hasFog;
+        uniform sampler2D fogColor;
+        uniform sampler2D fogDepthTexture;
+        uniform float fogRange;
         out vec4 result;
         """+VoxelTraceGlsl.FUNCTIONS+SurfaceGeometryGlsl.FUNCTIONS+"""
         vec3 upsample(ivec2 pixel,float distance,vec3 n,float sig){
@@ -44,6 +48,36 @@ final class SurfaceShader {
         vec3 bloomAt(ivec2 pixel){
             return texture(bloom,(vec2(pixel)+0.5)/vec2(extent)).rgb*.055;
         }
+        // Bilateral reconstruction: no bright background fog bleeding across
+        // foreground crops, pipes or door silhouettes.
+        vec4 fogAt(ivec2 pixel,float distance){
+            ivec2 size=textureSize(fogColor,0);
+            vec2 uv=(vec2(pixel)+.5)/vec2(extent)*vec2(size)-.5;
+            ivec2 base=ivec2(floor(uv));
+            vec2 t=fract(uv);
+            vec4 sum=vec4(0);float weight=0.0;
+            float target=min(distance,fogRange);
+            float tolerance=max(.22,target*.045);
+            for(int y=0;y<2;y++)for(int x=0;x<2;x++){
+                ivec2 c=clamp(base+ivec2(x,y),ivec2(0),size-1);
+                float depth=texelFetch(fogDepthTexture,c,0).r;
+                if(depth<=0.0)continue;
+                float spatial=(x==0?1.0-t.x:t.x)*(y==0?1.0-t.y:t.y);
+                float w=spatial*max(0.0,1.0-abs(depth-target)/tolerance);
+                if(w>0.0){sum+=texelFetch(fogColor,c,0)*w;weight+=w;}
+            }
+            if(weight<.001)return vec4(0,0,0,1);
+            // Low-confidence edge samples fade to clear air instead of leaking fog.
+            return mix(vec4(0,0,0,1),sum/weight,min(1.0,weight/.3));
+        }
+        vec3 applyFog(vec3 linear,ivec2 pixel,float distance){
+            if(hasFog==0)return linear;
+            vec4 f=fogAt(pixel,distance);
+            // Beer-Lambert scene attenuation + in-scattered RGB radiance.
+            // Soft display headroom avoids converting strong colored scattering to white.
+            linear=clamp(linear,0.0,1.0)*f.a;
+            return linear+(vec3(1)-linear)*(vec3(1)-exp(-max(f.rgb,vec3(0))));
+        }
         void main(){
             ivec2 pixel=ivec2(gl_FragCoord.xy);
             vec4 base=texelFetch(sceneColor,pixel,0);
@@ -52,7 +86,9 @@ final class SurfaceShader {
             vec3 p=positionAt(pixel,min(d,0.999999));
             vec3 dx=dFdx(p),dy=dFdy(p);
             if(d>=0.999999){
-                if(hasBloom!=0)result=vec4(toSrgb(toLinear(base.rgb)+(vec3(1)-toLinear(base.rgb))*(vec3(1)-exp(-max(bloomAt(pixel),vec3(0))))),base.a);
+                vec3 sky=toLinear(base.rgb);
+                if(hasBloom!=0)sky+=(vec3(1)-sky)*(vec3(1)-exp(-max(bloomAt(pixel),vec3(0))));
+                if(hasFog!=0||hasBloom!=0)result=vec4(toSrgb(applyFog(sky,pixel,fogRange)),base.a);
                 return;
             }
             if(!validPosition(p))return;
@@ -80,7 +116,7 @@ final class SurfaceShader {
             vec3 extra=vec3(0);
             if(hasEffects!=0&&normalValid)extra+=upsample(pixel,length(p),n,signature(material));
             if(hasBloom!=0)extra+=bloomAt(pixel);
-            if(peak<=0.0&&e<=0.0&&max(extra.r,max(extra.g,extra.b))<=0.0)return;
+            if(hasFog==0&&peak<=0.0&&e<=0.0&&max(extra.r,max(extra.g,extra.b))<=0.0)return;
             vec3 linear=toLinear(base.rgb);
             // At zero energy the transform continuously becomes identity; no sudden hue switch.
             if(peak>0.0){
@@ -104,7 +140,7 @@ final class SurfaceShader {
             // Avoid hard clipping large regions to a constant RGB value.
             linear=clamp(linear,0.0,1.0);
             linear+=(vec3(1)-linear)*(vec3(1)-exp(-max(extra,vec3(0))));
-            result=vec4(toSrgb(linear),base.a);
+            result=vec4(toSrgb(applyFog(linear,pixel,length(p))),base.a);
         }
         """;
 }

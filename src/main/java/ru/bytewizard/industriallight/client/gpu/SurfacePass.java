@@ -20,7 +20,7 @@ public final class SurfacePass {
     private static final Logger LOG=LogUtils.getLogger();
     public enum Mode { OFF, LIGHT, DEBUG, TRACE, GEOMETRY, NORMALS, PATH }
     public enum Quality {
-        LOW(0,6,0,0),MEDIUM(1,8,0,2),HIGH(2,12,6,3),ULTRA(4,16,12,4);
+        LOW(0,6,0,0),MEDIUM(1,8,8,2),HIGH(2,12,12,3),ULTRA(4,16,24,4);
         final int rays,fog,bounces;final float range;
         Quality(int rays,float range,int fog,int bounces){this.rays=rays;this.range=range;this.fog=fog;this.bounces=bounces;}
     }
@@ -34,6 +34,7 @@ public final class SurfacePass {
     public static void reloadMaterials(){scene.atlas.reset();scene.reset();effects.invalidate();}
     private static boolean tracingMode(){return effectiveMode()==Mode.TRACE||effectiveMode()==Mode.PATH;}
     private static final EffectTargets effects=new EffectTargets();
+    private static final FogTargets fogTargets=new FogTargets();
     private static final FrameStats frameStats=new FrameStats();
     private static long lastWorkerFeedback;
     public static void resetBenchmark(){frameStats.reset();}
@@ -42,23 +43,30 @@ public final class SurfacePass {
     private static boolean diffuseCache=true;
     public static void sampling(boolean adaptive){adaptiveSampling=adaptive;resetHistory();}
     public static void diffuseCache(boolean enabled){diffuseCache=enabled;resetHistory();}
-    private static float fogDensity=0.003f;
+    private static float fogDensity=.008f,fogStrength=1.8f,fogAnisotropy=.45f,fogRange=64f;
+    private static boolean fogFailed;
+    private static String fogDetail="pending";
     public static void quality(Quality next){quality=next;resetHistory();}
-    public static void fog(boolean enabled){fogEnabled=enabled;resetHistory();}
+    public static void fog(boolean enabled){fogEnabled=enabled;fogFailed=false;frameStats.reset();}
+    public static void cinematicFog(){fogEnabled=true;fogFailed=false;fogDensity=.008f;fogStrength=1.8f;fogAnisotropy=.45f;fogRange=64f;frameStats.reset();}
     public static void bloom(boolean enabled){bloomEnabled=enabled;resetHistory();}
     public static void temporal(boolean enabled){temporalEnabled=enabled;resetHistory();}
-    public static void density(float value){fogDensity=Math.max(0,Math.min(.02f,value));resetHistory();}
+    public static void density(float value){fogDensity=Math.max(0,Math.min(.08f,value));}
+    public static void fogStrength(float value){fogStrength=Math.max(0,Math.min(4f,value));}
+    public static void fogAnisotropy(float value){fogAnisotropy=Math.max(0,Math.min(.8f,value));}
+    public static void fogRange(float value){fogRange=Math.max(4,Math.min(96f,value));}
     private static Mode effectiveMode(){
         if((mode==Mode.TRACE||mode==Mode.PATH)&&(!GpuDiagnostics.traceReady()||traceFailed))return Mode.LIGHT;
         return mode==Mode.PATH&&pathFailed?Mode.TRACE:mode;
     }
-    private static boolean useTrace(){return tracingMode()&&(quality.rays>0||(fogEnabled&&quality.fog>0)||bloomEnabled);}
+    private static boolean useTrace(){return tracingMode()&&(quality.rays>0||bloomEnabled);}
+    private static boolean useFog(){Mode m=effectiveMode();return fogEnabled&&!fogFailed&&quality.fog>0&&fogDensity>0&&(m==Mode.LIGHT||m==Mode.TRACE||m==Mode.PATH);}
     private static boolean needsGeometry(){return tracingMode()||effectiveMode()==Mode.LIGHT||mode==Mode.GEOMETRY||mode==Mode.NORMALS;}
     private static Mode mode=Boolean.getBoolean("industriallight.disableSurface")?Mode.OFF:Mode.LIGHT;
     private static final FieldVolume volume=new FieldVolume();
-    private static final PassTimer timer=new PassTimer(),effectsTimer=new PassTimer(),compositeTimer=new PassTimer();
+    private static final PassTimer timer=new PassTimer(),effectsTimer=new PassTimer(),compositeTimer=new PassTimer(),fogTimer=new PassTimer();
     private static final java.util.Map<Integer,java.util.Map<String,Integer>> uniforms=new java.util.HashMap<>();
-    private static int program,compatProgram,traceProgram,pathProgram,bloomProgram,vao,fbo,color,width,height;
+    private static int program,compatProgram,traceProgram,pathProgram,bloomProgram,fogProgram,vao,fbo,color,width,height;
     private static Object world;
     private static boolean failed,traceFailed,pathFailed;
     private static double cpuMs;
@@ -73,14 +81,14 @@ public final class SurfacePass {
         }
         """;
     private SurfacePass(){}
-    public static void mode(Mode next){mode=next;failed=false;traceFailed=false;pathFailed=false;resetHistory();detail="mode "+next;idleTicks=0;}
+    public static void mode(Mode next){mode=next;failed=false;traceFailed=false;pathFailed=false;fogFailed=false;resetHistory();detail="mode "+next;idleTicks=0;}
     public static String status(){
         return String.format(java.util.Locale.ROOT,"Surface=%s/%s (%s), GPU light=%d, voxel sections=%d/%d, scans=%d, uploads=%d/%d, allocated=%.2f MiB, effects=%dx%d, fog=%s, bloom=%s, temporal=%s, CPU submit=%.3f ms, GPU elapsed=%s (effects=%s, composite=%s)",
-            mode,quality,detail,volume.sections(),geometry.sections(),scene.size(),scene.scans(),volume.uploads,geometry.uploads,((volume.texture!=0?FieldVolume.BYTES:0)+(geometry.texture!=0?FieldVolume.BYTES:0)+(materialIds.texture!=0?FieldVolume.BYTES:0)+(scene.atlas.texture!=0?PbrAtlas.BYTES:0)+(long)width*height*8+effects.bytes())/1048576.0,effects.width,effects.height,fogEnabled?fogDensity:0,bloomEnabled,temporalEnabled,cpuMs,timer.status(),effectsTimer.status(),compositeTimer.status())+"; PBR="+pbrEnabled+", "+scene.atlas.status()+", path bounces="+(effectiveMode()==Mode.PATH?quality.bounces:0)+", sampling="+(adaptiveSampling&&temporalEnabled?"adaptive":"full")+", diffuse cache="+(diffuseCache&&adaptiveSampling&&temporalEnabled)+", history frame="+effects.frame+"; "+frameStats.status();
+            mode,quality,detail,volume.sections(),geometry.sections(),scene.size(),scene.scans(),volume.uploads,geometry.uploads,((volume.texture!=0?FieldVolume.BYTES:0)+(geometry.texture!=0?FieldVolume.BYTES:0)+(materialIds.texture!=0?FieldVolume.BYTES:0)+(scene.atlas.texture!=0?PbrAtlas.BYTES:0)+(long)width*height*8+effects.bytes()+fogTargets.bytes())/1048576.0,effects.width,effects.height,fogEnabled?fogDensity:0,bloomEnabled,temporalEnabled,cpuMs,timer.status(),effectsTimer.status(),compositeTimer.status())+"; PBR="+pbrEnabled+", "+scene.atlas.status()+", path bounces="+(effectiveMode()==Mode.PATH?quality.bounces:0)+", sampling="+(adaptiveSampling&&temporalEnabled?"adaptive":"full")+", diffuse cache="+(diffuseCache&&adaptiveSampling&&temporalEnabled)+", history frame="+effects.frame+"; cinematic fog="+fogDetail+", steps="+(useFog()?quality.fog:0)+", strength="+fogStrength+", anisotropy="+fogAnisotropy+", range="+fogRange+", fog target="+fogTargets.width+"x"+fogTargets.height+", fog GPU="+fogTimer.status()+"; "+frameStats.status();
     }
     public static void tick(){
         var mc=Minecraft.getInstance();
-        if(world!=mc.level){ru.bytewizard.industriallight.light.LightWorkers.clearClientFrame();release();frameStats.reset();scene.reset();scene.atlas.reset();world=mc.level;failed=false;traceFailed=false;pathFailed=false;idleTicks=0;}
+        if(world!=mc.level){ru.bytewizard.industriallight.light.LightWorkers.clearClientFrame();release();frameStats.reset();scene.reset();scene.atlas.reset();world=mc.level;failed=false;traceFailed=false;pathFailed=false;fogFailed=false;fogDetail="pending";idleTicks=0;}
         if(mode==Mode.OFF||ClientField.size()==0){
             SceneChanges.apply(scene,null);
             if(++idleTicks==100||mode==Mode.OFF){releaseBuffers();scene.reset();}
@@ -203,7 +211,6 @@ public final class SurfacePass {
                     glUniform2i(loc("effectExtent"),effects.width,effects.height);
                     glUniform1i(loc("frameIndex"),temporalEnabled?effects.frame:0);
                     glUniform1i(loc("rayCount"),quality.rays);glUniform1f(loc("rayRange"),quality.range);
-                    glUniform1i(loc("fogSteps"),fogEnabled?quality.fog:0);glUniform1f(loc("fogDensity"),fogDensity);
                     glDrawArrays(GL_TRIANGLES,0,3);
                     effects.finish(vp,cam,volume.uploads,geometry.uploads+materialIds.uploads+scene.atlas.revision());
                     if(bloomEnabled&&bloomProgram!=0){
@@ -217,6 +224,25 @@ public final class SurfacePass {
                     }finally{effectsTimer.end();}
                 }
                 if(!traced){if(effects.width!=0)effects.close();else effects.invalidate();effectsTimer.close();}
+                boolean fogged=useFog()&&fogProgram!=0;
+                if(fogged){
+                    try{
+                        fogTimer.begin();
+                        // Units 6 and 9 are free after the reflection/path pass.
+                        glActiveTexture(GL_TEXTURE9);fogTargets.ensure(w,h);fogTargets.bind();
+                        program=fogProgram;glUseProgram(program);
+                        commonUniforms(stack,inv,cam,w,h);
+                        glUniform2i(loc("fogExtent"),fogTargets.width,fogTargets.height);
+                        glUniform1i(loc("fogSteps"),quality.fog);
+                        glUniform1f(loc("fogDensity"),fogDensity);glUniform1f(loc("fogStrength"),fogStrength);
+                        glUniform1f(loc("fogAnisotropy"),fogAnisotropy);glUniform1f(loc("fogRange"),fogRange);
+                        glDrawArrays(GL_TRIANGLES,0,3);
+                        fogDetail="active";
+                    }catch(RuntimeException|LinkageError failure){
+                        fogged=false;fogFailed=true;fogTargets.close();fogDetail="failed";
+                        LOG.warn("IndustrialLight cinematic fog disabled; surface and path retained",failure);
+                    }finally{fogTimer.end();}
+                }else{fogTargets.close();fogTimer.close();fogDetail=fogFailed?"failed":"off";}
                 compositeTimer.begin();
                 glBindFramebuffer(GL_FRAMEBUFFER,fbo);glViewport(0,0,w,h);
                 program=compatProgram;glUseProgram(program);
@@ -228,6 +254,10 @@ public final class SurfacePass {
                 glUniform1i(loc("effects"),4);glUniform1i(loc("bloom"),5);
                 glActiveTexture(GL_TEXTURE8);glBindTexture(GL_TEXTURE_2D,traced?effects.previousNormal():sceneColorTexture);glUniform1i(loc("effectNormals"),8);
                 glUniform1i(loc("hasEffects"),traced?1:0);glUniform1i(loc("hasBloom"),traced&&bloomEnabled&&bloomProgram!=0?1:0);
+                glActiveTexture(GL_TEXTURE9);glBindTexture(GL_TEXTURE_2D,fogged?fogTargets.color:sceneColorTexture);
+                glActiveTexture(GL_TEXTURE6);glBindTexture(GL_TEXTURE_2D,fogged?fogTargets.depth:sceneColorTexture);
+                glUniform1i(loc("fogColor"),9);glUniform1i(loc("fogDepthTexture"),6);
+                glUniform1i(loc("hasFog"),fogged?1:0);glUniform1f(loc("fogRange"),fogRange);
                 glUniform1i(loc("hasGeometry"),needsGeometry()&&geometry.texture!=0?1:0);
                 glUniform1i(loc("surfaceMode"),effectiveMode().ordinal());
                 glDrawArrays(GL_TRIANGLES,0,3);
@@ -289,6 +319,10 @@ public final class SurfacePass {
         if(useTrace()&&bloomEnabled&&bloomProgram==0){
             try{bloomProgram=link(BloomShader.FRAGMENT,false);}catch(RuntimeException|LinkageError failure){bloomEnabled=false;LOG.warn("IndustrialLight bloom unavailable",failure);}
         }
+        if(useFog()&&fogProgram==0){
+            try{fogProgram=link(CinematicFogShader.FRAGMENT,false);}
+            catch(RuntimeException|LinkageError failure){fogFailed=true;fogDetail="compile failed";LOG.warn("IndustrialLight cinematic fog shader unavailable",failure);}
+        }
         program=compatProgram;
     }
     private static int link(String fragment,boolean tracing){
@@ -298,6 +332,7 @@ public final class SurfacePass {
             p=glCreateProgram();glAttachShader(p,v);glAttachShader(p,f);
             glBindFragDataLocation(p,0,"result");
             if(tracing){glBindFragDataLocation(p,1,"emission");glBindFragDataLocation(p,2,"normalData");glBindFragDataLocation(p,3,"pathData");}
+            else glBindFragDataLocation(p,1,"fogDepth");
             glLinkProgram(p);
             if(glGetProgrami(p,GL_LINK_STATUS)==GL_FALSE)throw new IllegalStateException(glGetProgramInfoLog(p));
             int linked=p;p=0;
@@ -322,11 +357,11 @@ public final class SurfacePass {
     }
     private static void deleteTarget(){if(fbo!=0)glDeleteFramebuffers(fbo);if(color!=0)glDeleteTextures(color);fbo=color=width=height=0;}
     private static void releaseBuffers(){
-        deleteTarget();effects.close();volume.close();geometry.close();materialIds.close();scene.atlas.close();timer.close();effectsTimer.close();compositeTimer.close();cpuMs=0;
+        deleteTarget();effects.close();fogTargets.close();fogTimer.close();volume.close();geometry.close();materialIds.close();scene.atlas.close();timer.close();effectsTimer.close();compositeTimer.close();cpuMs=0;
     }
     private static void release(){
         releaseBuffers();
-        if(vao!=0)glDeleteVertexArrays(vao);if(compatProgram!=0)glDeleteProgram(compatProgram);if(traceProgram!=0)glDeleteProgram(traceProgram);if(bloomProgram!=0)glDeleteProgram(bloomProgram);if(pathProgram!=0)glDeleteProgram(pathProgram);
-        vao=program=compatProgram=traceProgram=pathProgram=bloomProgram=0;uniforms.clear();cpuMs=0;
+        if(vao!=0)glDeleteVertexArrays(vao);if(compatProgram!=0)glDeleteProgram(compatProgram);if(traceProgram!=0)glDeleteProgram(traceProgram);if(bloomProgram!=0)glDeleteProgram(bloomProgram);if(pathProgram!=0)glDeleteProgram(pathProgram);if(fogProgram!=0)glDeleteProgram(fogProgram);
+        vao=program=compatProgram=traceProgram=pathProgram=bloomProgram=fogProgram=0;uniforms.clear();cpuMs=0;
     }
 }

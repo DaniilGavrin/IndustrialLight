@@ -12,8 +12,6 @@ final class EffectsShader {
         uniform ivec3 volumeOffset;
         uniform int rayCount;
         uniform float rayRange;
-        uniform int fogSteps;
-        uniform float fogDensity;
         uniform ivec2 effectExtent;
         uniform int frameIndex;
         uniform int historyValid;
@@ -50,24 +48,6 @@ final class EffectsShader {
             vec3 f0=mix(vec3(material.f0),material.albedo,material.metal);
             vec3 f=f0+(vec3(1)-f0)*pow(1.0-clamp(dot(n,view),0.0,1.0),5.0);
             return min(sum,vec3(light.a))*f*(1.0-rough*.6)*.45;
-        }
-        vec3 scattering(vec3 endpoint,float jitter){
-            float distance=min(length(endpoint),20.0);
-            if(fogSteps<=0||fogDensity<=0.0||distance<.01)return vec3(0);
-            vec3 dir=normalize(endpoint),sum=vec3(0);
-            float ds=distance/float(fogSteps),transmittance=1.0;
-            float extinction=exp(-fogDensity*ds);
-            for(int i=0;i<16;i++){
-                if(i>=fogSteps)break;
-                vec3 p=cameraLocal+dir*(float(i)+jitter)*ds;
-                uint k=kind(materialAt(ivec3(floor(p))));
-                if(k==3u)continue;
-                if(k!=0u&&!emptyPoint(p))break;
-                sum+=sampleField(p).rgb*transmittance*(1.0-extinction);
-                transmittance*=extinction;
-            }
-            // Conservative weak scattering, not white additive fog across the whole room.
-            return min(sum*0.28,vec3(.018));
         }
         bool reproject(vec3 p,float distance,vec3 n,float sig,out ivec2 previousPixel,out vec4 old){
             if(historyValid==0)return false;
@@ -145,12 +125,6 @@ final class EffectsShader {
                 current+=reflected(surface+n*.12,mapped.normal,normalize(-p),mapped,lighting,seed);
                 #endif
             }
-            #if IL_PATH
-            // Independent, deterministic quadrature for adaptive PATH: no frame-jitter flicker.
-            if(fogSteps>0)current+=scattering(p,adaptiveSampling!=0?.5:.2+.6*seed);
-            #else
-            if(fogSteps>0)current+=scattering(p,.2+.6*seed);
-            #endif
             #if IL_PATH
             result=vec4(adaptiveSampling!=0?current:temporal(current,p,distance,n,sig),distance);
             #else
