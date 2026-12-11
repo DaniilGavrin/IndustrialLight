@@ -51,7 +51,12 @@ public final class WorldLights {
     private int activeGrids;
     private long solvedCells;
     private double solverMs,workerMs;
-    private long workerCells,workerJobs,workerFailures,solidSkips;
+    private long workerCells,workerJobs,workerFailures,solidSkips,directWorkerCells,directWorkerJobs,directFallbacks,snapshotCells;
+    private static final boolean PARALLEL_DIRECT=!Boolean.getBoolean("industriallight.serialDirect");
+    private static final boolean VERIFY_DIRECT=Boolean.getBoolean("industriallight.verifyDirect");
+    private static final int MAX_DIRECT_SNAPSHOTS=8;
+    private int activeSnapshots;
+    private final Map<Long,DirectSnapshot.Cell> collisionCache=new HashMap<>();
     private record Receiver(double height,boolean opaqueFull){}
     // Shared only within this server tick: never cache live world objects on a worker.
     private final Map<Long,Receiver> receiverCache=new HashMap<>();
@@ -66,7 +71,9 @@ public final class WorldLights {
         Direction facing=Direction.EAST;
         boolean extended;
         BounceGrid grid;
-        LightWorkers.Job giWork;
+        LightWorkers.Job giWork,directWork;
+        DirectSnapshot snapshot;
+        boolean directSerial;
         int[] giIndices;
         boolean workerFallback;
         int[] incoming,next;
@@ -129,7 +136,7 @@ public final class WorldLights {
     public static void forgetPlayer(java.util.UUID player){synchronized(WORLDS){for(WorldLights w:WORLDS.values())w.sync.forget(player);}}
     public static String stats(ServerLevel level){
         WorldLights w=existing(level);
-        return w==null?"sources=0, pending=0, sections=0":"sources="+w.sources.size()+", pending="+w.pending()+", direct pending="+w.directQueue.size()+", GI pending="+w.giQueue.size()+", sections="+w.field.sections()+", GI bounces="+w.giBounces+", shadow samples="+w.shadowSamples+", optics=diffuse-area, area samples="+DiffuseAreaLight.samples(w.shadowSamples)+", GI above="+GI_ABOVE+", active grids="+w.activeGrids+", local jobs="+w.localJobs+", local rays="+w.localRays+", local GI="+w.localGather+", GI cache="+w.giCache.size()+", "+LightWorkers.status()+", worker jobs="+w.workerJobs+", worker cells="+w.workerCells+", worker failures="+w.workerFailures+", worker ms="+String.format(java.util.Locale.ROOT,"%.2f",w.workerMs)+", solid skips="+w.solidSkips+", processed cells="+w.solvedCells+", solver ms="+String.format(java.util.Locale.ROOT,"%.3f",w.solverMs)+", "+w.sync.stats();
+        return w==null?"sources=0, pending=0, sections=0":"sources="+w.sources.size()+", pending="+w.pending()+", direct pending="+w.directQueue.size()+", GI pending="+w.giQueue.size()+", sections="+w.field.sections()+", GI bounces="+w.giBounces+", shadow samples="+w.shadowSamples+", optics=diffuse-area, area samples="+DiffuseAreaLight.samples(w.shadowSamples)+", GI above="+GI_ABOVE+", active grids="+w.activeGrids+", local jobs="+w.localJobs+", local rays="+w.localRays+", local GI="+w.localGather+", GI cache="+w.giCache.size()+", "+LightWorkers.status()+", worker jobs="+w.workerJobs+", worker cells="+w.workerCells+", worker failures="+w.workerFailures+", worker ms="+String.format(java.util.Locale.ROOT,"%.2f",w.workerMs)+", direct worker jobs="+w.directWorkerJobs+", direct worker cells="+w.directWorkerCells+", direct fallbacks="+w.directFallbacks+", snapshot cells="+w.snapshotCells+", active snapshots="+w.activeSnapshots+", solid skips="+w.solidSkips+", processed cells="+w.solvedCells+", solver ms="+String.format(java.util.Locale.ROOT,"%.3f",w.solverMs)+", "+w.sync.stats();
     }
     /** Read-only scan of published fields, bounded to 27 nearest sections. */
     public static String giReport(ServerLevel level,BlockPos near){
@@ -171,7 +178,11 @@ public final class WorldLights {
     }
     private void dequeue(Source s){directQueue.remove(s);giQueue.remove(s);s.queued=false;}
     private Source poll(){
-        if(!directQueue.isEmpty())return directQueue.removeFirst();
+        for(int i=directQueue.size();i>0;i--){
+            Source s=directQueue.removeFirst();
+            if(!waitingDirect(s))return s;
+            directQueue.addLast(s);
+        }
         // Do not repeatedly spend the cell budget on GI jobs waiting for a scratch grid.
         for(int i=giQueue.size();i>0;i--){
             Source s=giQueue.removeFirst();
@@ -251,14 +262,19 @@ public final class WorldLights {
         clearPatch(s);s.bounceLayers=null;
         if(!s.edits.isEmpty())beginPatch(s);else if(again)refreshGi(s);
     }
+    private void clearDirect(Source s){
+        if(s.directWork!=null)s.directWork.cancel();s.directWork=null;
+        if(s.snapshot!=null){s.snapshot=null;activeSnapshots--;}
+    }
     private void releaseGrid(Source s){
+        clearDirect(s);s.directSerial=false;
         if(s.giWork!=null)s.giWork.cancel();
         s.giWork=null;s.giIndices=null;s.workerFallback=false;
         if(s.grid!=null){activeGrids--;s.grid=null;s.incoming=null;s.next=null;}
     }
     private void update(ServerLevel level){
         bind(level);
-        receiverCache.clear();loadedCache.clear();
+        receiverCache.clear();loadedCache.clear();collisionCache.clear();
         double mspt=level.getServer().getAverageTickTimeNanos()/1_000_000.0;
         LightWorkers.adapt(mspt);
         // Reserve headroom for the rest of the tick. The configured cap still applies.
@@ -331,6 +347,7 @@ public final class WorldLights {
             for(int i=0;i<batch&&s.phase<4;i++){
                 step(level,s);solvedCells++;remaining--;
                 if(s.phase==1&&s.grid==null)break;
+                if(waitingDirect(s))break;
                 if(s.phase==2&&LightWorkers.enabled()&&!s.workerFallback&&(s.giWork!=null||!LightWorkers.available()))break;
                 if((i&7)==7&&System.nanoTime()-start>=tickBudget)break;
             }
@@ -348,13 +365,9 @@ public final class WorldLights {
         if(s.phase==2&&LightWorkers.enabled()&&!s.workerFallback&&parallelBounce(s))return;
         if(s.localPatch){stepPatch(level,s);return;}
         if(s.phase==0){
+            if(PARALLEL_DIRECT&&LightWorkers.enabled()&&!s.directSerial&&parallelDirect(level,s))return;
             solve(level,s,DIRECT_CELLS[s.cursor++]);
-            if(s.cursor==DIRECT_CELLS.length){
-                s.cursor=0;s.phase=giBounces==0||s.building.isEmpty()?4:1;
-                // Replace a retained result only when the new direct pass is complete.
-                // GI no longer delays publication of the primary light.
-                publishDirect(s,true);
-            }
+            if(s.cursor==DIRECT_CELLS.length)finishDirect(s);
             return;
         }
         int n=s.cursor++,dx=n%SIZE-GRID_RADIUS,dz=n/SIZE%SIZE-GRID_RADIUS,dy=n/(SIZE*SIZE)-GI_ABOVE;
@@ -388,6 +401,67 @@ public final class WorldLights {
                 else{s.incoming=s.next;s.next=new int[GRID_CELLS];s.phase=2;}
             }
         }
+    }
+    private boolean waitingDirect(Source s){
+        if(s.phase!=0||s.localPatch||s.directSerial||!PARALLEL_DIRECT||!LightWorkers.enabled())return false;
+        if(s.snapshot==null)return activeSnapshots>=MAX_DIRECT_SNAPSHOTS;
+        if(!s.snapshot.ready())return false;
+        if(s.directWork==null)return !LightWorkers.availableDirect();
+        if(s.directWork.failure()!=null)return false;
+        return !s.directWork.done()&&(VERIFY_DIRECT||s.cursor>=s.directWork.readyPrefix());
+    }
+    private void finishDirect(Source s){
+        clearDirect(s);
+        s.cursor=0;s.phase=giBounces==0||s.building.isEmpty()?4:1;
+        publishDirect(s,true);
+    }
+    /** Full direct builds capture on the server in small steps and compute on
+     * workers. Local geometry patches retain the exact live-world ray path. */
+    private boolean parallelDirect(ServerLevel level,Source s){
+        if(s.snapshot==null){
+            if(activeSnapshots>=MAX_DIRECT_SNAPSHOTS)return true;
+            s.snapshot=new DirectSnapshot(level,s.pos,SIZE,RADIUS+1);activeSnapshots++;
+        }
+        if(!s.snapshot.ready()){
+            s.snapshot.capture(level,collisionCache);snapshotCells++;return true;
+        }
+        if(s.directWork==null){
+            final DirectSnapshot snap=s.snapshot;
+            final LampSpec spec=s.spec;final int color=s.linearColor,fx=s.facing.getStepX(),fz=s.facing.getStepZ();
+            final boolean xAxis=s.facing.getAxis()==Direction.Axis.X,extended=s.extended;
+            final int samples=DiffuseAreaLight.samples(shadowSamples);
+            s.directWork=LightWorkers.submit(DIRECT_CELLS.length,true,
+                i->snap.value(DIRECT_CELLS[i],spec,color,xAxis,extended,fx,fz,samples));
+            if(s.directWork!=null)directWorkerJobs++;
+            return true;
+        }
+        LightWorkers.Job job=s.directWork;
+        if(job.failure()!=null){
+            directFallbacks++;clearDirect(s);s.directSerial=true;
+            com.mojang.logging.LogUtils.getLogger().warn("IndustrialLight direct snapshot worker failed; falling back to vanilla raycast",job.failure());
+            return false;
+        }
+        // Optional parity test before publishing any worker result. Compare a
+        // spread of points including the endpoints of the distance-ordered list.
+        if(VERIFY_DIRECT&&s.cursor==0){
+            if(!job.done())return true;
+            int[] values=job.result();
+            for(int j=0;j<64;j++){
+                int i=(int)((long)(values.length-1)*j/63);
+                if(values[i]!=directValue(level,s,DIRECT_CELLS[i])){
+                    directFallbacks++;clearDirect(s);s.directSerial=true;
+                    com.mojang.logging.LogUtils.getLogger().warn("IndustrialLight direct snapshot parity mismatch at source {}; using vanilla raycast",s.pos);
+                    return false;
+                }
+            }
+        }
+        if(s.cursor<job.readyPrefix()&&(job.done()||!VERIFY_DIRECT)){
+            writeDirect(s,DIRECT_CELLS[s.cursor],job.readyValue(s.cursor));s.cursor++;directWorkerCells++;
+        }
+        if(s.cursor==DIRECT_CELLS.length&&job.done()){
+            workerMs=job.millis();finishDirect(s);
+        }
+        return true;
     }
     /** Snapshot references are read-only for the duration of one bounce. Each
      * slice writes its own output indices. The server never waits for a job. */
@@ -459,7 +533,9 @@ public final class WorldLights {
         return packed;
     }
     private void solve(ServerLevel level,Source s,int n){
-        int packed=directValue(level,s,n);
+        writeDirect(s,n,directValue(level,s,n));
+    }
+    private void writeDirect(Source s,int n,int packed){
         if(packed==0)return;
         BlockPos target=directTarget(s,n);
         long key=LightField.section(target);

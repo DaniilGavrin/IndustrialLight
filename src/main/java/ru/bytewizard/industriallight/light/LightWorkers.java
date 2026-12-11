@@ -22,7 +22,8 @@ public final class LightWorkers {
     static{POOL.allowCoreThreadTimeOut(true);}
     private LightWorkers(){}
     public static boolean enabled(){return MAX>0;}
-    public static boolean available(){return enabled()&&POOL.getQueue().remainingCapacity()>=PARTS;}
+    public static boolean available(){return enabled()&&POOL.getQueue().remainingCapacity()>=PARTS+16;}
+    public static boolean availableDirect(){return enabled()&&POOL.getQueue().remainingCapacity()>=PARTS;}
     /** Slow increase, fast decrease. Never waits for workers to finish. */
     public static synchronized void adapt(double mspt){
         if(!enabled())return;
@@ -39,12 +40,18 @@ public final class LightWorkers {
     public static final class Job {
         private final int[] output;
         private final AtomicInteger left;
+        private final AtomicIntegerArray completed;
         private final AtomicReference<Throwable> failure=new AtomicReference<>();
         private volatile boolean cancelled;
         private final long start=System.nanoTime();
         private volatile long finished;
-        private Job(int count,int parts){output=new int[count];left=new AtomicInteger(parts);}
-        public boolean done(){return left.get()==0;}
+        private Job(int count,int parts){output=new int[count];left=new AtomicInteger(parts);completed=new AtomicIntegerArray(parts);}
+        public boolean done(){return finished!=0;}
+        public int readyPrefix(){
+            int p=0;while(p<completed.length()&&completed.get(p)!=0)p++;
+            return (int)((long)output.length*p/completed.length());
+        }
+        public int readyValue(int i){return output[i];}
         public Throwable failure(){return failure.get();}
         public void cancel(){cancelled=true;}
         public int[] result(){
@@ -52,17 +59,18 @@ public final class LightWorkers {
             return output;
         }
         public double millis(){return (finished-start)/1e6;}
-        private void complete(){if(left.decrementAndGet()==0)finished=System.nanoTime();}
+        private void complete(int part){completed.set(part,1);if(left.decrementAndGet()==0)finished=System.nanoTime();}
     }
     /** All slices admitted together, or no submission. Bounded queue and no caller-runs policy. */
-    public static synchronized Job submit(int count,IntUnaryOperator compute){
+    public static Job submit(int count,IntUnaryOperator compute){return submit(count,false,compute);}
+    public static synchronized Job submit(int count,boolean direct,IntUnaryOperator compute){
         if(count<0)throw new IllegalArgumentException("negative work");
         if(!enabled())return null;
         int parts=Math.max(1,Math.min(PARTS,(count+511)/512));
-        if(POOL.getQueue().remainingCapacity()<parts)return null;
+        if(POOL.getQueue().remainingCapacity()<parts+(direct?0:16))return null;
         Job job=new Job(count,parts);
         for(int p=0;p<parts;p++){
-            int from=(int)((long)count*p/parts),to=(int)((long)count*(p+1)/parts);
+            int part=p,from=(int)((long)count*p/parts),to=(int)((long)count*(p+1)/parts);
             POOL.execute(()->{
                 try{
                     for(int i=from;i<to;i++){
@@ -71,7 +79,7 @@ public final class LightWorkers {
                         job.output[i]=compute.applyAsInt(i);
                     }
                 }catch(Throwable failure){job.failure.compareAndSet(null,failure);}
-                finally{job.complete();}
+                finally{job.complete(part);}
             });
         }
         return job;
