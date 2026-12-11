@@ -48,6 +48,8 @@ public final class WorldLights {
     private record ChunkChange(ChunkPos pos,boolean discard){}
     private final ConcurrentLinkedQueue<ChunkChange> chunks=new ConcurrentLinkedQueue<>();
     private boolean bound,firstPublish;
+    private PersistentLightCache diskCache;
+    private long diskHits,diskMisses,diskRestoredSections,diskRefreshes;
     // Load notifications may precede FULL availability. Discover only already
     // available chunks on the server thread, never force a chunk load here.
     private final Set<ChunkPos> undiscovered=java.util.concurrent.ConcurrentHashMap.newKeySet();
@@ -96,7 +98,8 @@ public final class WorldLights {
         Map<Long,int[]> patchCombined;
         final Set<Long> patchWritable=new HashSet<>();
         boolean queued,invalid=true,discardPublished=true,retaining,giAgain;
-        boolean initialReady;
+        boolean initialReady,cacheTried,cachedReady;
+        int cachedCoverage;
         Map<Long,int[]> complete=Map.of(),direct=Map.of(),pendingDirect=Map.of(),building=new HashMap<>();
         Source(BlockPos p,LampSpec local,LampSpec spec){pos=p.immutable();this.local=local;this.spec=spec;linearColor=spec.linearColor();}
     }
@@ -108,10 +111,11 @@ public final class WorldLights {
         LampSpec effective=w.settings==null?spec:w.settings.apply(spec);
         Source s=w.sources.get(pos);
         if(s==null){s=new Source(pos,spec,effective);w.sources.put(s.pos,s);w.index(s,true);w.enqueue(s);}
-        else{s.local=spec;if(!s.spec.equals(effective)){s.spec=effective;s.linearColor=effective.linearColor();w.invalidate(s,!effective.emitting());}}
+        else{s.local=spec;if(!s.spec.equals(effective)){s.cachedReady=false;s.spec=effective;s.linearColor=effective.linearColor();w.invalidate(s,!effective.emitting());if(!effective.emitting())w.cache(level).forget(pos);}}
     }
     public static void remove(ServerLevel level,BlockPos pos){
         WorldLights w=existing(level);if(w==null)return;
+        w.cache(level).forget(pos);
         Source s=w.sources.remove(pos);if(s!=null){w.index(s,false);w.giCache.remove(s);w.withdraw(s);w.dequeue(s);}
         w.publish();
     }
@@ -137,6 +141,12 @@ public final class WorldLights {
             if(w!=null)for(Source s:w.sources.values())w.releaseGrid(s);
         }
     }
+    public static void preTick(LevelTickEvent.Pre event){
+        if(event.getLevel() instanceof ServerLevel level){
+            WorldLights w=existing(level);
+            if(w!=null&&(!w.firstPublish||!w.undiscovered.isEmpty()))w.bootstrapCache(level);
+        }
+    }
     public static void tick(LevelTickEvent.Post event){
         if(event.getLevel() instanceof ServerLevel level){WorldLights w=existing(level);if(w!=null)w.update(level);}
     }
@@ -152,7 +162,7 @@ public final class WorldLights {
         }
         Set<Source> nearby=sourceIndex.get(LightField.section(pos));
         if(nearby!=null)for(Source s:nearby){
-            if(s.initialReady||!s.spec.emitting())continue;
+            if(s.initialReady||s.cachedReady||!s.spec.emitting())continue;
             int dx=pos.getX()-s.pos.getX(),dy=pos.getY()-s.pos.getY(),dz=pos.getZ()-s.pos.getZ();
             if(Math.abs(dx)<=GRID_RADIUS&&Math.abs(dz)<=GRID_RADIUS&&dy>=-RADIUS&&dy<=GI_ABOVE)return true;
         }
@@ -173,6 +183,46 @@ public final class WorldLights {
         if(w==null||!w.waitingForLight(pos))return false;
         w.deferredPlants.add(new PlantUpdate(pos.immutable(),state.getBlock(),direction));
         w.deferredShapes++;return true;
+    }
+    private PersistentLightCache cache(ServerLevel level){
+        if(diskCache==null)diskCache=PersistentLightCache.get(level);
+        return diskCache;
+    }
+    private void bootstrapCache(ServerLevel level){
+        bind(level);
+        settings=GlobalLights.get(level);
+        if(settingsRevision==Long.MIN_VALUE){giBounces=settings.bounces();shadowSamples=settings.shadowSamples();}
+        cache(level);discover(level);
+        for(Source s:sources.values())restoreCache(level,s);
+        // Pre-tick publication: vanilla/mod simulation can consume restored
+        // brightness immediately. Uncovered sources keep the readiness barrier.
+        publish();
+    }
+    private void restoreCache(ServerLevel level,Source s){
+        if(s.cacheTried||!level.hasChunkAt(s.pos))return;
+        if(!s.complete.isEmpty()||s.cursor!=0||s.phase!=0){s.cacheTried=true;return;}
+        BlockState state=level.getBlockState(s.pos);
+        if(!state.is(IndustrialLight.PROBE.get())||ProbeLamp.tail(state))return;
+        Direction facing=state.getValue(ProbeLamp.FACING);
+        BlockPos partner=s.pos.relative(facing);
+        // Never restore a linked source before checking the actual partner.
+        if(state.getValue(ProbeLamp.LINKED)&&!level.hasChunkAt(partner))return;
+        boolean extended=state.getValue(ProbeLamp.LINKED)&&ProbeLamp.matched(state,level.getBlockState(partner));
+        s.cacheTried=true;
+        LampSpec spec=settings.apply(s.local);
+        var e=cache(level).find(s.pos);
+        if(e==null||!spec.emitting()||!e.matches(spec,facing,extended,settings.bounces(),settings.shadowSamples())){
+            diskMisses++;return;
+        }
+        s.spec=spec;s.linearColor=spec.linearColor();s.facing=facing;s.extended=extended;
+        s.direct=e.direct();s.complete=e.combined();
+        s.cachedCoverage=e.coverage();
+        int loaded=PersistentLightCache.coverage(level,s.pos);
+        s.cachedReady=(loaded&~s.cachedCoverage)==0;
+        s.discardPublished=false;s.retaining=true;
+        dirtySections.addAll(s.direct.keySet());dirtySections.addAll(s.complete.keySet());
+        diskHits++;diskRestoredSections+=s.complete.size();
+        // Keep invalid=true: the normal solver must validate/rebuild every restored field.
     }
     private void discover(ServerLevel level){
         int count=0;
@@ -215,7 +265,7 @@ public final class WorldLights {
     public static void forgetPlayer(java.util.UUID player){synchronized(WORLDS){for(WorldLights w:WORLDS.values())w.sync.forget(player);}}
     public static String stats(ServerLevel level){
         WorldLights w=existing(level);
-        return w==null?"sources=0, pending=0, sections=0":"sources="+w.sources.size()+", pending="+w.pending()+", light bootstrap sources="+w.sources.values().stream().filter(s->!s.initialReady&&s.spec.emitting()).count()+", undiscovered chunks="+w.undiscovered.size()+", deferred random ticks="+w.deferredRandomTicks+", deferred plant ticks="+w.deferredScheduledTicks+", deferred plant shapes="+w.deferredShapes+", replayed plant shapes="+w.replayedShapes+", waiting plant shapes="+w.deferredPlants.size()+", direct pending="+w.directQueue.size()+", GI pending="+w.giQueue.size()+", sections="+w.field.sections()+", GI bounces="+w.giBounces+", shadow samples="+w.shadowSamples+", optics=diffuse-area, area samples="+DiffuseAreaLight.samples(w.shadowSamples)+", GI above="+GI_ABOVE+", active grids="+w.activeGrids+", local jobs="+w.localJobs+", local rays="+w.localRays+", local GI="+w.localGather+", GI cache="+w.giCache.size()+", "+LightWorkers.status()+", worker jobs="+w.workerJobs+", worker cells="+w.workerCells+", worker failures="+w.workerFailures+", worker ms="+String.format(java.util.Locale.ROOT,"%.2f",w.workerMs)+", rebuild elapsed ms="+(w.busySince==0?0:(System.nanoTime()-w.busySince)/1_000_000L)+", last rebuild ms="+String.format(java.util.Locale.ROOT,"%.1f",w.lastRebuildMs)+", direct worker jobs="+w.directWorkerJobs+", direct worker cells="+w.directWorkerCells+", direct fallbacks="+w.directFallbacks+", snapshot cells="+w.snapshotCells+", active snapshots="+w.activeSnapshots+", solid skips="+w.solidSkips+", processed cells="+w.solvedCells+", solver ms="+String.format(java.util.Locale.ROOT,"%.3f",w.solverMs)+", "+w.sync.stats();
+        return w==null?"sources=0, pending=0, sections=0":"sources="+w.sources.size()+", pending="+w.pending()+", disk cache sources="+(w.diskCache==null?0:w.diskCache.size())+", disk cache MiB="+String.format(java.util.Locale.ROOT,"%.2f",w.diskCache==null?0:w.diskCache.bytes()/1048576.0)+", disk hits="+w.diskHits+", disk misses="+w.diskMisses+", disk restored sections="+w.diskRestoredSections+", disk refreshes="+w.diskRefreshes+", light bootstrap sources="+w.sources.values().stream().filter(s->!s.initialReady&&s.spec.emitting()).count()+", undiscovered chunks="+w.undiscovered.size()+", deferred random ticks="+w.deferredRandomTicks+", deferred plant ticks="+w.deferredScheduledTicks+", deferred plant shapes="+w.deferredShapes+", replayed plant shapes="+w.replayedShapes+", waiting plant shapes="+w.deferredPlants.size()+", direct pending="+w.directQueue.size()+", GI pending="+w.giQueue.size()+", sections="+w.field.sections()+", GI bounces="+w.giBounces+", shadow samples="+w.shadowSamples+", optics=diffuse-area, area samples="+DiffuseAreaLight.samples(w.shadowSamples)+", GI above="+GI_ABOVE+", active grids="+w.activeGrids+", local jobs="+w.localJobs+", local rays="+w.localRays+", local GI="+w.localGather+", GI cache="+w.giCache.size()+", "+LightWorkers.status()+", worker jobs="+w.workerJobs+", worker cells="+w.workerCells+", worker failures="+w.workerFailures+", worker ms="+String.format(java.util.Locale.ROOT,"%.2f",w.workerMs)+", rebuild elapsed ms="+(w.busySince==0?0:(System.nanoTime()-w.busySince)/1_000_000L)+", last rebuild ms="+String.format(java.util.Locale.ROOT,"%.1f",w.lastRebuildMs)+", direct worker jobs="+w.directWorkerJobs+", direct worker cells="+w.directWorkerCells+", direct fallbacks="+w.directFallbacks+", snapshot cells="+w.snapshotCells+", active snapshots="+w.activeSnapshots+", solid skips="+w.solidSkips+", processed cells="+w.solvedCells+", solver ms="+String.format(java.util.Locale.ROOT,"%.3f",w.solverMs)+", "+w.sync.stats();
     }
     /** Read-only scan of published fields, bounded to 27 nearest sections. */
     public static String giReport(ServerLevel level,BlockPos near){
@@ -331,7 +381,7 @@ public final class WorldLights {
         dirtySections.addAll(s.complete.keySet());dirtySections.addAll(result.keySet());
         s.complete=Map.copyOf(result);s.direct=s.pendingDirect;s.retaining=false;
     }
-    private void commitBuild(Source s){
+    private void commitBuild(ServerLevel level,Source s){
         boolean again=s.giAgain;
         if(s.grid!=null&&s.bounceLayers!=null&&giBounces>0&&GI_CACHE_LIMIT>0){
             giCache.put(s,new GiCache(s.grid,s.bounceLayers));
@@ -340,7 +390,16 @@ public final class WorldLights {
         s.retaining=false;s.pendingDirect=Map.of();s.building=new HashMap<>();s.writable.clear();s.giAgain=false;releaseGrid(s);
         clearPatch(s);s.bounceLayers=null;
         if(!s.edits.isEmpty())beginPatch(s);else if(again)refreshGi(s);
-        if(!s.queued&&!s.invalid&&s.edits.isEmpty())s.initialReady=true;
+        if(!s.queued&&!s.invalid&&s.edits.isEmpty()){
+            s.initialReady=true;s.cachedReady=false;
+            if(s.spec.emitting()){
+                int coverage=PersistentLightCache.coverage(level,s.pos);
+                if(coverage!=0){
+                    cache(level).store(s.pos,new PersistentLightCache.Entry(s.spec,s.facing,s.extended,giBounces,shadowSamples,coverage,s.direct,s.complete));
+                    diskRefreshes++;
+                }
+            }else cache(level).forget(s.pos);
+        }
     }
     private void clearDirect(Source s){
         if(s.directWork!=null)s.directWork.cancel();s.directWork=null;
@@ -360,14 +419,16 @@ public final class WorldLights {
         // Reserve headroom for the rest of the tick. The configured cap still applies.
         long tickBudget=Math.min(TIME_BUDGET,(long)(Math.max(3,Math.min(LightWorkers.clientPressure()?8:30,45-mspt))*1_000_000L));
         settings=GlobalLights.get(level);
-        discover(level);
+        cache(level);discover(level);
+        for(Source s:sources.values())restoreCache(level,s);
         if(settingsRevision!=settings.revision()){
             boolean solverChanged=giBounces!=settings.bounces()||shadowSamples!=settings.shadowSamples();
             settingsRevision=settings.revision();giBounces=settings.bounces();shadowSamples=settings.shadowSamples();
             for(Source s:sources.values()){
                 LampSpec next=settings.apply(s.local);
                 if(!solverChanged&&next.equals(s.spec))continue;
-                s.spec=next;s.linearColor=next.linearColor();invalidate(s,!next.emitting());
+                s.cachedReady=false;s.spec=next;s.linearColor=next.linearColor();invalidate(s,!next.emitting());
+                if(!next.emitting())cache(level).forget(s.pos);
             }
         }
         // Coalesce all mutations before any raycasting. No world access from a lighting worker.
@@ -394,7 +455,10 @@ public final class WorldLights {
             ChunkPos c=change.pos();
             for(Source s:sources.values())if(s.pos.getX()+GRID_RADIUS>=c.getMinBlockX()&&s.pos.getX()-GRID_RADIUS<=c.getMaxBlockX()
                 &&s.pos.getZ()+GRID_RADIUS>=c.getMinBlockZ()&&s.pos.getZ()-GRID_RADIUS<=c.getMaxBlockZ()){
-                    if(!change.discard())s.initialReady=false;
+                    if(!change.discard()){
+                        s.initialReady=false;
+                        if((s.cachedCoverage&PersistentLightCache.bit(s.pos,c.x,c.z))==0)s.cachedReady=false;
+                    }
                     invalidate(s,false);
                 }
         }
@@ -402,16 +466,16 @@ public final class WorldLights {
             Source s=it.next();
             if(!level.hasChunkAt(s.pos)){index(s,false);giCache.remove(s);withdraw(s);dequeue(s);it.remove();continue;}
             BlockState state=level.getBlockState(s.pos);
-            if(!state.is(IndustrialLight.PROBE.get())||ProbeLamp.tail(state)){index(s,false);giCache.remove(s);withdraw(s);dequeue(s);it.remove();continue;}
+            if(!state.is(IndustrialLight.PROBE.get())||ProbeLamp.tail(state)){cache(level).forget(s.pos);index(s,false);giCache.remove(s);withdraw(s);dequeue(s);it.remove();continue;}
             Direction facing=state.getValue(ProbeLamp.FACING);
             BlockPos other=s.pos.relative(facing);
             boolean extended=state.getValue(ProbeLamp.LINKED)&&level.hasChunkAt(other)&&ProbeLamp.matched(state,level.getBlockState(other));
-            if(s.facing!=facing||s.extended!=extended){s.facing=facing;s.extended=extended;invalidate(s,s.complete.isEmpty());}
+            if(s.facing!=facing||s.extended!=extended){s.cachedReady=false;s.facing=facing;s.extended=extended;invalidate(s,s.complete.isEmpty());}
             int power=state.getValue(ProbeLamp.POWER);
             if(s.local.power()!=power){
                 s.local=new LampSpec(power,s.local.color(),s.local.range(),s.local.beam());
                 LampSpec next=settings.apply(s.local);
-                if(!next.equals(s.spec)){s.spec=next;s.linearColor=next.linearColor();invalidate(s,!next.emitting());}
+                if(!next.equals(s.spec)){s.cachedReady=false;s.spec=next;s.linearColor=next.linearColor();invalidate(s,!next.emitting());if(!next.emitting())cache(level).forget(s.pos);}
             }
             if(level.getBlockEntity(s.pos) instanceof ru.bytewizard.industriallight.ProbeLampEntity entity)entity.visual(level,s.spec);
             if(extended&&level.getBlockEntity(other) instanceof ru.bytewizard.industriallight.ProbeLampEntity tail)tail.visual(level,s.spec);
@@ -438,7 +502,7 @@ public final class WorldLights {
             }
             if(s.phase==0&&!s.retaining)progressive.add(s);
             if(s.phase<4)enqueue(s);
-            else commitBuild(s);
+            else commitBuild(level,s);
         }
         // At most one partial snapshot per source per tick, never per ray.
         for(Source s:progressive)if(s.phase==0)publishDirect(s,false);
