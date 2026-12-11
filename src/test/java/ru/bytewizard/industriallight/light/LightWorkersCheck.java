@@ -42,7 +42,7 @@ public final class LightWorkersCheck {
         await(prefix);check(prefix.readyPrefix()==4096,"complete prefix");
         for(int i=0;i<4096;i++)check(prefix.readyValue(i)==i*3,"published value");
         var failure=LightWorkers.submit(4096,i->{throw new IllegalArgumentException("test");});
-        check(failure!=null,"failure submission");await(failure);check(failure.failure()!=null,"worker failure not surfaced");
+        check(failure!=null,"failure submission");await(failure);check(failure.failure()!=null,"worker failure not surfaced");check(failure.readyPrefix()==0,"failed slice published");
         var cancel=LightWorkers.submit(50000,i->i*i);check(cancel!=null,"cancel submission");cancel.cancel();await(cancel);
         boolean rejected=false;try{cancel.result();}catch(IllegalStateException e){rejected=true;}check(rejected,"cancelled output published");
         System.out.printf(Locale.ROOT,"PASS: four bit-exact parallel bounces; failure/cancellation; serial %.2f ms, worker %.2f ms%n",serialNs/1e6,workerNs/1e6);

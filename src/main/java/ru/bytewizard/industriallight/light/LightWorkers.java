@@ -76,7 +76,10 @@ public final class LightWorkers {
             return output;
         }
         public double millis(){return (finished-start)/1e6;}
-        private void complete(int part){completed.set(part,1);if(left.decrementAndGet()==0)finished=System.nanoTime();}
+        private void complete(int part,boolean success){
+            if(success)completed.set(part,1);
+            if(left.decrementAndGet()==0)finished=System.nanoTime();
+        }
     }
     /** All slices admitted together, or no submission. Bounded queue and no caller-runs policy. */
     public static Job submit(int count,IntUnaryOperator compute){return submit(count,false,compute);}
@@ -89,14 +92,15 @@ public final class LightWorkers {
         for(int p=0;p<parts;p++){
             int part=p,from=(int)((long)count*p/parts),to=(int)((long)count*(p+1)/parts);
             POOL.execute(()->{
+                boolean success=false;
                 try{
                     for(int i=from;i<to;i++){
-                        if((i&63)==0&&(job.cancelled||job.failure()!=null))break;
-                        if(job.cancelled)break;
+                        if(job.cancelled||((i&63)==0&&job.failure()!=null))return;
                         job.output[i]=compute.applyAsInt(i);
                     }
+                    success=true;
                 }catch(Throwable failure){job.failure.compareAndSet(null,failure);}
-                finally{job.complete(part);}
+                finally{job.complete(part,success);}
             });
         }
         return job;
